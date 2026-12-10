@@ -1,0 +1,6 @@
+{
+  "name": "هم‌مسیر | HamMasir",
+  "description": "پلتفرم امن آشنایی هدفمند با احراز تصویر واقعی، دسته‌بندی سنی دقیق و گفت‌وگوی کنترل‌شده",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

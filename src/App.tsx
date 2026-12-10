@@ -1,0 +1,218 @@
+import { useCallback, useEffect, useState } from 'react';
+import { apiRequest } from './api.ts';
+import { AdminConsoleView } from './components/AdminConsoleView.tsx';
+import { ChatWorkspace } from './components/ChatWorkspace.tsx';
+import { DiscoveryView } from './components/DiscoveryView.tsx';
+import { OnboardingView } from './components/OnboardingView.tsx';
+import { StarsWalletModal } from './components/StarsWalletModal.tsx';
+import { TRANSLATIONS, type Lang } from './i18n.ts';
+import { DEFAULT_LIVE_PRICING, type LivePricingConfig, type ProfileItem, type UserAccount } from './types.ts';
+
+type AppTab = 'discover' | 'chat' | 'account' | 'admin';
+
+export default function App() {
+  const [lang, setLang] = useState<Lang>(() => {
+    try {
+      const saved = localStorage.getItem('partner_lang');
+      return saved === 'fa' ? 'fa' : 'en';
+    } catch {
+      return 'en';
+    }
+  });
+
+  const [activeTab, setActiveTab] = useState<AppTab>('discover');
+  const [userToken, setUserToken] = useState<string | null>(null);
+  const [user, setUser] = useState<UserAccount | null>(null);
+  const [profile, setProfile] = useState<ProfileItem | null>(null);
+  const [walletOpen, setWalletOpen] = useState(false);
+  const [livePricing, setLivePricing] = useState<LivePricingConfig>(DEFAULT_LIVE_PRICING);
+
+  const refreshLivePricing = useCallback(async () => {
+    try {
+      const data = await apiRequest<LivePricingConfig>('/api/stars/packages');
+      if (data && Array.isArray(data.packages)) {
+        setLivePricing(data);
+      }
+    } catch {
+      // keep fallback
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshLivePricing();
+  }, [refreshLivePricing]);
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === 'fa' ? 'rtl' : 'ltr';
+    document.title =
+      lang === 'fa'
+        ? 'partner — آشنایی هدفمند و گفت‌وگوی امن'
+        : 'partner — Verified Introductions & Secure Chat';
+    try {
+      localStorage.setItem('partner_lang', lang);
+    } catch {
+      // ignore
+    }
+  }, [lang]);
+
+  const t = TRANSLATIONS[lang];
+
+  const handleAuthSuccess = (token: string, nextUser: UserAccount, nextProfile: ProfileItem | null) => {
+    setUserToken(token);
+    setUser(nextUser);
+    setProfile(nextProfile);
+    setWalletOpen(false);
+  };
+
+  const handleBalanceUpdated = (starBalance: number, accountTier?: 'free' | 'active') => {
+    setUser((prev) =>
+      prev
+        ? {
+            ...prev,
+            starBalance,
+            accountTier: accountTier ?? prev.accountTier,
+          }
+        : prev
+    );
+  };
+
+  const handleLogout = () => {
+    setUserToken(null);
+    setUser(null);
+    setProfile(null);
+    setWalletOpen(false);
+    setActiveTab('discover');
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#FAF9F7] text-[#18181B]">
+      {/* 3-Zone Top Bar Contract */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-zinc-200">
+        <div className="max-w-7xl mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
+          {/* Zone 1: Single text element Brand wordmark */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('discover')}
+            className="text-lg font-bold tracking-tight text-zinc-900 whitespace-nowrap shrink-0"
+          >
+            partner
+          </button>
+
+          {/* Zone 2: 4 concise single-line navigation links */}
+          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium">
+            {[
+              { id: 'discover', label: t.nav.discover },
+              { id: 'chat', label: t.nav.chat },
+              { id: 'account', label: t.nav.account },
+              { id: 'admin', label: t.nav.admin },
+            ].map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id as AppTab)}
+                className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  activeTab === item.id
+                    ? 'border-[#0F766E] text-zinc-900 font-semibold'
+                    : 'border-transparent text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+
+          {/* Zone 3: Language Switcher & Primary Account / Stars Wallet Action */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang((prev) => (prev === 'en' ? 'fa' : 'en'))}
+              className="px-3 py-2 text-xs font-medium text-zinc-700 border border-zinc-200 bg-[#FAF9F7] hover:bg-zinc-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {lang === 'en' ? 'فارسی' : 'English'}
+            </button>
+
+            {user ? (
+              <button
+                type="button"
+                onClick={() => setWalletOpen(true)}
+                className="px-4 py-2 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 font-mono-num"
+              >
+                {t.nav.accountBadge(user.accountNumber, user.starBalance)}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setActiveTab('account')}
+                className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D5F59] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {t.nav.signUpLogin}
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8">
+        {activeTab === 'discover' && (
+          <DiscoveryView
+            lang={lang}
+            user={user}
+            userToken={userToken}
+            livePricing={livePricing}
+            onOpenWallet={() => setWalletOpen(true)}
+            onBalanceChange={(stars) => handleBalanceUpdated(stars)}
+            onNavigateAuth={() => setActiveTab('account')}
+            onRequestSent={() => setActiveTab('chat')}
+          />
+        )}
+
+        {activeTab === 'chat' && (
+          <ChatWorkspace
+            lang={lang}
+            user={user}
+            userToken={userToken}
+            livePricing={livePricing}
+            onNavigateAuth={() => setActiveTab('account')}
+            onOpenWallet={() => setWalletOpen(true)}
+            onBalanceChange={(stars) => handleBalanceUpdated(stars)}
+          />
+        )}
+
+        {activeTab === 'account' && (
+          <OnboardingView
+            lang={lang}
+            user={user}
+            profile={profile}
+            userToken={userToken}
+            onAuthSuccess={handleAuthSuccess}
+            onOpenWallet={() => setWalletOpen(true)}
+            onLogout={handleLogout}
+          />
+        )}
+
+        {activeTab === 'admin' && (
+          <AdminConsoleView lang={lang} onPricingUpdated={refreshLivePricing} />
+        )}
+      </main>
+
+      {walletOpen && (
+        <StarsWalletModal
+          lang={lang}
+          user={user}
+          userToken={userToken}
+          livePricing={livePricing}
+          onClose={() => setWalletOpen(false)}
+          onNavigateAuth={() => setActiveTab('account')}
+        />
+      )}
+
+      <footer className="border-t border-zinc-200 bg-white mt-12">
+        <div className="max-w-7xl mx-auto px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-zinc-500">
+          <span>{t.footer.left}</span>
+          <span>{t.footer.right}</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
