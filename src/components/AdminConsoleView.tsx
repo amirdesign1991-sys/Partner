@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Trash2,
   Users,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, formatLocalizedDate } from '../api.ts';
@@ -22,6 +23,7 @@ import type {
   AdminAuditLog,
   AdminConversationItem,
   AdminReportItem,
+  DepositWalletConfig,
   LivePricingConfig,
   PaymentReceiptItem,
   ProfileItem,
@@ -66,6 +68,12 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
   const [accounting, setAccounting] = useState<AdminAccountingData | null>(null);
   const [pricingDraft, setPricingDraft] = useState<LivePricingConfig | null>(null);
   const [savingPricing, setSavingPricing] = useState(false);
+  const [walletDraft, setWalletDraft] = useState<DepositWalletConfig>({
+    address: '',
+    network: 'USDT (TRC20)',
+    note: '',
+  });
+  const [savingWallet, setSavingWallet] = useState(false);
 
   const [receipts, setReceipts] = useState<PaymentReceiptItem[]>([]);
   const [receiptNotes, setReceiptNotes] = useState<Record<number, string>>({});
@@ -123,6 +131,9 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
       ]);
       setAccounting(accRes);
       setPricingDraft(accRes.pricing);
+      if (accRes.pricing.depositWallet) {
+        setWalletDraft(accRes.pricing.depositWallet);
+      }
       setReceipts(recRes.receipts);
       setProfiles(pRes.profiles);
       setConversations(cRes.conversations);
@@ -235,6 +246,32 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
       setConsoleError(err instanceof Error ? err.message : 'Failed to update pricing');
     } finally {
       setSavingPricing(false);
+    }
+  };
+
+  const handleSaveDepositWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setSavingWallet(true);
+    setConsoleMessage(null);
+    setConsoleError(null);
+    try {
+      const res = await apiRequest<{ message: string; pricing: LivePricingConfig }>('/api/admin/deposit-wallet', {
+        method: 'PUT',
+        token: adminToken,
+        body: walletDraft,
+      });
+      setPricingDraft(res.pricing);
+      if (res.pricing.depositWallet) {
+        setWalletDraft(res.pricing.depositWallet);
+      }
+      setConsoleMessage(res.message);
+      onPricingUpdated?.();
+      loadConsoleData(adminToken);
+    } catch (err) {
+      setConsoleError(err instanceof Error ? err.message : 'Failed to save deposit wallet');
+    } finally {
+      setSavingWallet(false);
     }
   };
 
@@ -699,6 +736,72 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
               </div>
             </div>
           </section>
+
+          {/* Deposit Wallet & Payment Destination Controls */}
+          <form onSubmit={handleSaveDepositWallet} className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+              <div>
+                <div className="flex items-center gap-2 text-base font-bold text-zinc-900">
+                  <Wallet className="w-4 h-4 text-[#0F766E]" />
+                  <h2>{t.accountingSection.walletTitle}</h2>
+                </div>
+                <p className="text-xs text-zinc-500 mt-0.5">{t.accountingSection.walletSubtitle}</p>
+              </div>
+              <button
+                type="submit"
+                disabled={savingWallet}
+                className="flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingWallet ? t.accountingSection.savingWallet : t.accountingSection.saveWalletBtn}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-zinc-700">
+                  {t.accountingSection.walletNetworkLabel}
+                </label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={walletDraft.network}
+                  onChange={(e) => setWalletDraft((prev) => ({ ...prev, network: e.target.value }))}
+                  placeholder={t.accountingSection.walletNetworkPlaceholder}
+                  className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7]"
+                />
+              </div>
+
+              <div className="space-y-1.5 md:col-span-2">
+                <label className="block text-xs font-medium text-zinc-700">
+                  {t.accountingSection.walletAddressLabel}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  maxLength={240}
+                  value={walletDraft.address}
+                  onChange={(e) => setWalletDraft((prev) => ({ ...prev, address: e.target.value }))}
+                  placeholder={t.accountingSection.walletAddressPlaceholder}
+                  className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-zinc-700">
+                {t.accountingSection.walletNoteLabel}
+              </label>
+              <input
+                type="text"
+                maxLength={400}
+                value={walletDraft.note}
+                onChange={(e) => setWalletDraft((prev) => ({ ...prev, note: e.target.value }))}
+                placeholder={t.accountingSection.walletNotePlaceholder}
+                className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7]"
+              />
+            </div>
+          </form>
 
           {/* Live USD & Star Pricing Controls */}
           <form onSubmit={handleSavePricing} className="rounded-xl border border-zinc-200 bg-white p-6 space-y-6">

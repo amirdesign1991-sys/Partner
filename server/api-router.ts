@@ -2025,6 +2025,62 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     });
   }
 
+  if (method === 'PUT' && pathname === '/api/admin/deposit-wallet') {
+    const limited = writeRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const body = await readJsonBody(request);
+    const address = String(body.address || '').trim();
+    const network = String(body.network || 'USDT (TRC20)').trim();
+    const note = String(body.note || '').trim();
+
+    if (address.length > 0 && address.length < 6) {
+      return jsonResponse({ error: 'Wallet address looks too short (minimum 6 characters).' }, 400);
+    }
+    if (address.length > 240) {
+      return jsonResponse({ error: 'Wallet address cannot exceed 240 characters.' }, 400);
+    }
+    if (network.length > 80) {
+      return jsonResponse({ error: 'Network label cannot exceed 80 characters.' }, 400);
+    }
+    if (note.length > 400) {
+      return jsonResponse({ error: 'Payment instructions cannot exceed 400 characters.' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const pairs: [string, string][] = [
+      ['deposit_wallet_address', address],
+      ['deposit_network', network],
+      ['deposit_note', note],
+    ];
+    for (const [key, val] of pairs) {
+      await db.run(
+        `INSERT INTO platform_runtime_config (key, value_text, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+        key,
+        val,
+        now
+      );
+    }
+
+    await logAdminAudit(
+      ctx,
+      auth.session.adminIdentifier!,
+      'UPDATE_DEPOSIT_WALLET',
+      'deposit_wallet',
+      network || 'default',
+      address ? `Updated deposit wallet (${network || 'default'})` : 'Cleared deposit wallet address'
+    );
+
+    return jsonResponse({
+      message: 'Deposit wallet settings saved and live for all users.',
+      pricing: await getLivePricingConfig(db, true),
+    });
+  }
+
   if (method === 'GET' && pathname === '/api/admin/receipts') {
     const limited = readRate();
     if (limited) return limited;

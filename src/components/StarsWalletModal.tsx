@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Receipt, Star, Upload, X } from 'lucide-react';
+import { Check, Copy, Receipt, Star, Upload, Wallet, X } from 'lucide-react';
 import { apiRequest, formatLocalizedDate } from '../api.ts';
 import { TRANSLATIONS, type Lang } from '../i18n.ts';
 import type { LivePricingConfig, PaymentReceiptItem, UserAccount } from '../types.ts';
@@ -32,6 +32,21 @@ export const StarsWalletModal: React.FC<StarsWalletModalProps> = ({
   const [myReceipts, setMyReceipts] = useState<PaymentReceiptItem[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const depositWallet = livePricing.depositWallet;
+
+  const handleCopyAddress = async () => {
+    const addr = depositWallet?.address?.trim();
+    if (!addr) return;
+    try {
+      await navigator.clipboard.writeText(addr);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors on restricted frames
+    }
+  };
 
   useEffect(() => {
     if (!activePackages.some((p) => p.id === selectedPkgId) && activePackages[0]) {
@@ -209,6 +224,55 @@ export const StarsWalletModal: React.FC<StarsWalletModalProps> = ({
                   );
                 })}
               </div>
+            </div>
+
+            <div className="rounded-xl border border-zinc-200 bg-[#FAF9F7] p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900">
+                  <Wallet className="w-4 h-4 text-[#0F766E] shrink-0" />
+                  <span>{t.depositWalletTitle}</span>
+                </div>
+                {depositWallet?.network && (
+                  <span className="text-[11px] font-medium text-[#0F766E] font-mono-num">
+                    {depositWallet.network}
+                  </span>
+                )}
+              </div>
+
+              {depositWallet?.address ? (
+                <div className="space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div
+                      dir="ltr"
+                      className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 bg-white font-mono-num text-xs text-zinc-900 break-all select-all"
+                    >
+                      {depositWallet.address}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyAddress}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium border border-zinc-200 bg-white text-zinc-800 rounded-lg hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-emerald-700">{t.copiedAddress}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5 text-zinc-500" />
+                          <span>{t.copyAddressBtn}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {depositWallet.note && (
+                    <p className="text-[11px] text-zinc-600 leading-relaxed">{depositWallet.note}</p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-zinc-500">{t.depositWalletUnset}</p>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

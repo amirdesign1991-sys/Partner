@@ -196,6 +196,12 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_receipts_user ON payment_receipts(user_id, id DESC)`,
 ];
 
+export interface DepositWalletConfig {
+  address: string;
+  network: string;
+  note: string;
+}
+
 export interface LivePricingConfig {
   welcomeBonus: number;
   searchCost: number;
@@ -205,6 +211,7 @@ export interface LivePricingConfig {
   requestCost: number;
   startChatCost: number;
   packages: { id: string; stars: number; usdCents: number; isActive: boolean }[];
+  depositWallet: DepositWalletConfig;
 }
 
 export async function getLivePricingConfig(db: AsyncDb, includeInactive = false): Promise<LivePricingConfig> {
@@ -217,6 +224,12 @@ export async function getLivePricingConfig(db: AsyncDb, includeInactive = false)
       includeInactive ? '' : 'WHERE is_active = 1'
     } ORDER BY sort_order ASC, stars ASC`
   );
+
+  const walletRows = await db.all<{ key: string; value_text: string }>(
+    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('deposit_wallet_address', 'deposit_network', 'deposit_note')`
+  );
+  const walletMap = new Map<string, string>();
+  for (const w of walletRows) walletMap.set(w.key, String(w.value_text || ''));
 
   return {
     welcomeBonus: map.get('welcome_bonus') ?? WELCOME_BONUS_STARS,
@@ -232,6 +245,11 @@ export async function getLivePricingConfig(db: AsyncDb, includeInactive = false)
       usdCents: Number(p.usd_cents),
       isActive: Boolean(p.is_active),
     })),
+    depositWallet: {
+      address: walletMap.get('deposit_wallet_address') ?? '',
+      network: walletMap.get('deposit_network') ?? 'USDT (TRC20)',
+      note: walletMap.get('deposit_note') ?? '',
+    },
   };
 }
 

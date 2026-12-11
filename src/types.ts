@@ -40,6 +40,12 @@ export interface StarPackageConfig {
   isActive: boolean;
 }
 
+export interface DepositWalletConfig {
+  address: string;
+  network: string;
+  note: string;
+}
+
 export interface LivePricingConfig {
   welcomeBonus: number;
   searchCost: number;
@@ -49,6 +55,7 @@ export interface LivePricingConfig {
   requestCost: number;
   startChatCost: number;
   packages: StarPackageConfig[];
+  depositWallet?: DepositWalletConfig;
 }
 
 export const DEFAULT_LIVE_PRICING: LivePricingConfig = {
@@ -60,6 +67,11 @@ export const DEFAULT_LIVE_PRICING: LivePricingConfig = {
   requestCost: REQUEST_COST_STARS,
   startChatCost: START_CHAT_COST_STARS,
   packages: STAR_PACKAGES.map((p) => ({ ...p, isActive: true })),
+  depositWallet: {
+    address: '',
+    network: 'USDT (TRC20)',
+    note: '',
+  },
 };
 
 export interface PaymentReceiptItem {
