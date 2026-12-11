@@ -26,6 +26,8 @@ export interface AppRuntimeEnv {
   ADMIN_PASSCODE?: string;
   ADMIN_ALLOWLIST_IDS?: string;
   SESSION_SECRET?: string;
+  TELEGRAM_BOT_TOKEN?: string;
+  ADMIN_TELEGRAM_CHAT_ID?: string;
 }
 
 export interface ApiContext {
@@ -200,6 +202,77 @@ async function logAdminAudit(
     ctx.clientIp.slice(0, 64),
     new Date().toISOString()
   );
+}
+
+async function resolveTelegramAlertsConfig(ctx: ApiContext): Promise<{
+  botToken: string;
+  adminChatId: string;
+  tokenSource: 'env' | 'db' | 'none';
+  chatIdSource: 'env' | 'db' | 'none';
+}> {
+  const envToken = (ctx.env.TELEGRAM_BOT_TOKEN || '').trim();
+  const envChatId = (ctx.env.ADMIN_TELEGRAM_CHAT_ID || '').trim();
+
+  const rows = await ctx.db.all<{ key: string; value_text: string }>(
+    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('telegram_bot_token', 'admin_telegram_chat_id')`
+  );
+  const map = new Map<string, string>();
+  for (const r of rows) map.set(r.key, String(r.value_text || '').trim());
+
+  const dbToken = map.get('telegram_bot_token') || '';
+  const dbChatId = map.get('admin_telegram_chat_id') || '';
+
+  const botToken = envToken || dbToken;
+  const adminChatId = envChatId || dbChatId;
+
+  return {
+    botToken,
+    adminChatId,
+    tokenSource: envToken ? 'env' : dbToken ? 'db' : 'none',
+    chatIdSource: envChatId ? 'env' : dbChatId ? 'db' : 'none',
+  };
+}
+
+async function notifyAdminTelegram(
+  ctx: ApiContext,
+  text: string
+): Promise<{ sent: boolean; error?: string }> {
+  try {
+    const cfg = await resolveTelegramAlertsConfig(ctx);
+    if (!cfg.botToken || !cfg.adminChatId) {
+      return { sent: false, error: 'Telegram bot token or admin chat ID is not configured.' };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: cfg.adminChatId,
+          text: text.slice(0, 3800),
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) {
+        const errBody = (await res.json().catch(() => ({}))) as { description?: string };
+        return {
+          sent: false,
+          error: errBody.description || `Telegram API HTTP ${res.status}`,
+        };
+      }
+      return { sent: true };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    return {
+      sent: false,
+      error: err instanceof Error ? err.message : 'Telegram request failed',
+    };
+  }
 }
 
 async function serializePublicProfile(db: AsyncDb, row: Record<string, unknown>, viewerId?: number) {
@@ -742,6 +815,25 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     );
 
     const usdStr = (Number(pkg.usd_cents) / 100).toFixed(2);
+    const senderProfile = await db.get<{ display_name?: string; account_number?: number }>(
+      `SELECT display_name, account_number FROM profiles WHERE owner_id = ?`,
+      user.id
+    );
+    const senderLabel = senderProfile?.display_name
+      ? `${senderProfile.display_name} (#${senderProfile.account_number || user.id})`
+      : `User #${user.id}`;
+    await notifyAdminTelegram(
+      ctx,
+      [
+        `💳 فیش واریزی جدید دریافت شد (#${result.lastInsertRowid})`,
+        `کاربر: ${senderLabel}`,
+        `بسته: ${pkg.stars} ★ · $${usdStr}`,
+        `توضیح کاربر: ${referenceNote || '—'}`,
+        '',
+        'برای مشاهده تصویر فیش و تایید وارد مینی‌اپ -> پنل مدیر -> فیش‌های واریزی شوید.',
+      ].join('\n')
+    );
+
     return jsonResponse(
       {
         message: `Payment receipt submitted for ${pkg.stars} ★ ($${usdStr}). Stars will be credited once verified by admin.`,
@@ -1450,7 +1542,13 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       user.id
     );
 
+    const supportUnreadRow = await db.get<{ cnt: number }>(
+      `SELECT COUNT(*) as cnt FROM support_messages WHERE user_id = ? AND sender_role = 'admin' AND is_read_by_user = 0`,
+      user.id
+    );
+
     return jsonResponse({
+      unreadSupportReplies: Number(supportUnreadRow?.cnt ?? 0),
       conversations: rows.map((r) => ({
         id: Number(r.id),
         createdAt: String(r.created_at),
@@ -1625,6 +1723,99 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       {
         message: 'گزارش شما ثبت شد و توسط تیم نظارت بررسی خواهد شد.',
         reportId: result.lastInsertRowid,
+      },
+      201
+    );
+  }
+
+  // -------------------------
+  // USER SUPPORT / ADMIN CHAT
+  // -------------------------
+  if (method === 'GET' && pathname === '/api/support/messages') {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireUserAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+    const { user } = auth;
+
+    await db.run(
+      `UPDATE support_messages SET is_read_by_user = 1 WHERE user_id = ? AND sender_role = 'admin' AND is_read_by_user = 0`,
+      user.id
+    );
+
+    const rows = await db.all<Record<string, unknown>>(
+      `SELECT id, user_id, sender_role, admin_identifier, body, created_at
+       FROM support_messages
+       WHERE user_id = ?
+       ORDER BY id DESC
+       LIMIT 100`,
+      user.id
+    );
+
+    return jsonResponse({
+      messages: rows.reverse().map((m) => ({
+        id: Number(m.id),
+        userId: Number(m.user_id),
+        senderRole: String(m.sender_role) as 'user' | 'admin',
+        adminIdentifier: String(m.admin_identifier || ''),
+        body: String(m.body),
+        createdAt: String(m.created_at),
+      })),
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/support/messages') {
+    const limited = writeRate();
+    if (limited) return limited;
+    const auth = await requireUserAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+    const { user } = auth;
+
+    const body = await readJsonBody(request);
+    const text = String(body.body || '').trim();
+    if (text.length < 1 || text.length > 1200) {
+      return jsonResponse({ error: 'Message must be between 1 and 1200 characters.' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const res = await db.run(
+      `INSERT INTO support_messages (user_id, sender_role, admin_identifier, body, is_read_by_admin, is_read_by_user, created_at)
+       VALUES (?, 'user', '', ?, 0, 1, ?)`,
+      user.id,
+      text,
+      now
+    );
+
+    const senderProfile = await db.get<{ display_name?: string; account_number?: number }>(
+      `SELECT display_name, account_number FROM profiles WHERE owner_id = ?`,
+      user.id
+    );
+    const senderLabel = senderProfile?.display_name
+      ? `${senderProfile.display_name} (#${senderProfile.account_number || user.id})`
+      : `User #${user.id}`;
+
+    await notifyAdminTelegram(
+      ctx,
+      [
+        '💬 پیام جدید در چت مدیریت (پشتیبانی)',
+        `کاربر: ${senderLabel}`,
+        'متن پیام:',
+        `«${text.slice(0, 600)}»`,
+        '',
+        'برای خواندن و پاسخ وارد مینی‌اپ -> پنل مدیر -> چت مدیریت شوید.',
+      ].join('\n')
+    );
+
+    return jsonResponse(
+      {
+        message: {
+          id: res.lastInsertRowid,
+          userId: user.id,
+          senderRole: 'user',
+          adminIdentifier: '',
+          body: text,
+          createdAt: now,
+        },
       },
       201
     );
@@ -2593,6 +2784,292 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     );
 
     return jsonResponse({ message: `Message #${messageId} permanently deleted.` });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/alerts') {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const pendingRow = await db.get<{ cnt: number }>(
+      `SELECT COUNT(*) as cnt FROM payment_receipts WHERE status = 'pending'`
+    );
+    const unreadRow = await db.get<{ msg_cnt: number; user_cnt: number }>(
+      `SELECT COUNT(*) as msg_cnt, COUNT(DISTINCT user_id) as user_cnt
+       FROM support_messages
+       WHERE sender_role = 'user' AND is_read_by_admin = 0`
+    );
+
+    const latestReceipt = await db.get<Record<string, unknown>>(
+      `SELECT pr.id, pr.stars_requested, pr.usd_cents, pr.created_at, p.display_name, p.account_number
+       FROM payment_receipts pr
+       LEFT JOIN profiles p ON p.owner_id = pr.user_id
+       WHERE pr.status = 'pending'
+       ORDER BY pr.id DESC
+       LIMIT 1`
+    );
+    const latestSupport = await db.get<Record<string, unknown>>(
+      `SELECT sm.user_id, sm.body, sm.created_at, p.display_name, p.account_number
+       FROM support_messages sm
+       LEFT JOIN profiles p ON p.owner_id = sm.user_id
+       WHERE sm.sender_role = 'user' AND sm.is_read_by_admin = 0
+       ORDER BY sm.id DESC
+       LIMIT 1`
+    );
+
+    return jsonResponse({
+      pendingReceipts: Number(pendingRow?.cnt ?? 0),
+      unreadSupportMessages: Number(unreadRow?.msg_cnt ?? 0),
+      unreadSupportUsers: Number(unreadRow?.user_cnt ?? 0),
+      latestReceipt: latestReceipt
+        ? {
+            id: Number(latestReceipt.id),
+            displayName: String(latestReceipt.display_name || 'User'),
+            accountNumber: Number(latestReceipt.account_number || 0),
+            starsRequested: Number(latestReceipt.stars_requested),
+            usdCents: Number(latestReceipt.usd_cents),
+            createdAt: String(latestReceipt.created_at),
+          }
+        : null,
+      latestSupportMessage: latestSupport
+        ? {
+            userId: Number(latestSupport.user_id),
+            displayName: String(latestSupport.display_name || 'User'),
+            accountNumber: Number(latestSupport.account_number || latestSupport.user_id),
+            body: String(latestSupport.body),
+            createdAt: String(latestSupport.created_at),
+          }
+        : null,
+    });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/support/threads') {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const rows = await db.all<Record<string, unknown>>(
+      `SELECT sm.user_id,
+              COALESCE(p.account_number, sm.user_id) as account_number,
+              COALESCE(p.display_name, u.email) as display_name,
+              COALESCE(p.photo_data, '') as photo_data,
+              SUM(CASE WHEN sm.sender_role = 'user' AND sm.is_read_by_admin = 0 THEN 1 ELSE 0 END) as unread_count,
+              MAX(sm.id) as last_msg_id
+       FROM support_messages sm
+       JOIN users u ON u.id = sm.user_id
+       LEFT JOIN profiles p ON p.owner_id = sm.user_id
+       GROUP BY sm.user_id
+       ORDER BY last_msg_id DESC
+       LIMIT 80`
+    );
+
+    const threads = [];
+    for (const r of rows) {
+      const lastMsg = await db.get<{ body: string; sender_role: string; created_at: string }>(
+        `SELECT body, sender_role, created_at FROM support_messages WHERE id = ?`,
+        Number(r.last_msg_id)
+      );
+      threads.push({
+        userId: Number(r.user_id),
+        accountNumber: Number(r.account_number),
+        displayName: String(r.display_name || `User #${r.user_id}`),
+        photoData: String(r.photo_data || ''),
+        unreadCount: Number(r.unread_count || 0),
+        lastMessage: lastMsg ? String(lastMsg.body) : '',
+        lastSenderRole: (lastMsg?.sender_role === 'admin' ? 'admin' : 'user') as 'user' | 'admin',
+        lastMessageAt: lastMsg ? String(lastMsg.created_at) : '',
+      });
+    }
+
+    return jsonResponse({ threads });
+  }
+
+  const adminSupportMsgsMatch = /^\/api\/admin\/support\/(\d+)\/messages$/.exec(pathname);
+  if (method === 'GET' && adminSupportMsgsMatch) {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const targetUserId = Number(adminSupportMsgsMatch[1]);
+    await db.run(
+      `UPDATE support_messages SET is_read_by_admin = 1 WHERE user_id = ? AND sender_role = 'user' AND is_read_by_admin = 0`,
+      targetUserId
+    );
+
+    const rows = await db.all<Record<string, unknown>>(
+      `SELECT id, user_id, sender_role, admin_identifier, body, created_at
+       FROM support_messages
+       WHERE user_id = ?
+       ORDER BY id DESC
+       LIMIT 120`,
+      targetUserId
+    );
+
+    return jsonResponse({
+      messages: rows.reverse().map((m) => ({
+        id: Number(m.id),
+        userId: Number(m.user_id),
+        senderRole: String(m.sender_role) as 'user' | 'admin',
+        adminIdentifier: String(m.admin_identifier || ''),
+        body: String(m.body),
+        createdAt: String(m.created_at),
+      })),
+    });
+  }
+
+  if (method === 'POST' && adminSupportMsgsMatch) {
+    const limited = writeRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const targetUserId = Number(adminSupportMsgsMatch[1]);
+    const userExists = await db.get<{ id: number }>(`SELECT id FROM users WHERE id = ?`, targetUserId);
+    if (!userExists) {
+      return jsonResponse({ error: 'User account not found.' }, 404);
+    }
+
+    const body = await readJsonBody(request);
+    const text = String(body.body || '').trim();
+    if (text.length < 1 || text.length > 1200) {
+      return jsonResponse({ error: 'Reply must be between 1 and 1200 characters.' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    const res = await db.run(
+      `INSERT INTO support_messages (user_id, sender_role, admin_identifier, body, is_read_by_admin, is_read_by_user, created_at)
+       VALUES (?, 'admin', ?, ?, 1, 0, ?)`,
+      targetUserId,
+      auth.session.adminIdentifier!,
+      text,
+      now
+    );
+
+    await logAdminAudit(
+      ctx,
+      auth.session.adminIdentifier!,
+      'ADMIN_SUPPORT_REPLY',
+      'user',
+      targetUserId,
+      `Replied to support chat (${text.slice(0, 60)})`
+    );
+
+    return jsonResponse(
+      {
+        message: {
+          id: res.lastInsertRowid,
+          userId: targetUserId,
+          senderRole: 'admin',
+          adminIdentifier: auth.session.adminIdentifier!,
+          body: text,
+          createdAt: now,
+        },
+      },
+      201
+    );
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/telegram-alerts') {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const cfg = await resolveTelegramAlertsConfig(ctx);
+    return jsonResponse({
+      botTokenConfigured: Boolean(cfg.botToken),
+      tokenSource: cfg.tokenSource,
+      adminChatId: cfg.adminChatId,
+      chatIdSource: cfg.chatIdSource,
+    });
+  }
+
+  if (method === 'PUT' && pathname === '/api/admin/telegram-alerts') {
+    const limited = writeRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const body = await readJsonBody(request);
+    const adminChatId = String(body.adminChatId || '').trim();
+    const botToken = String(body.botToken || '').trim();
+    const clearBotToken = Boolean(body.clearBotToken);
+
+    if (adminChatId.length > 64 || (adminChatId.length > 0 && !/^-?\d{4,30}$/.test(adminChatId))) {
+      return jsonResponse({ error: 'Telegram Chat ID must be a valid numeric ID (e.g. 123456789).' }, 400);
+    }
+    if (botToken.length > 0 && (botToken.length < 20 || botToken.length > 160 || !botToken.includes(':'))) {
+      return jsonResponse({ error: 'BotFather token format looks invalid (expected digits:secret).' }, 400);
+    }
+
+    const now = new Date().toISOString();
+    await db.run(
+      `INSERT INTO platform_runtime_config (key, value_text, updated_at)
+       VALUES ('admin_telegram_chat_id', ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+      adminChatId,
+      now
+    );
+
+    if (clearBotToken) {
+      await db.run(
+        `INSERT INTO platform_runtime_config (key, value_text, updated_at)
+         VALUES ('telegram_bot_token', '', ?)
+         ON CONFLICT(key) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+        now
+      );
+    } else if (botToken.length > 0) {
+      await db.run(
+        `INSERT INTO platform_runtime_config (key, value_text, updated_at)
+         VALUES ('telegram_bot_token', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+        botToken,
+        now
+      );
+    }
+
+    await logAdminAudit(
+      ctx,
+      auth.session.adminIdentifier!,
+      'UPDATE_TELEGRAM_ALERTS',
+      'telegram_alerts',
+      adminChatId || 'none',
+      `Updated Telegram alert configuration (chatId=${adminChatId || 'cleared'}, tokenUpdated=${botToken.length > 0 || clearBotToken})`
+    );
+
+    const cfg = await resolveTelegramAlertsConfig(ctx);
+    return jsonResponse({
+      message: 'Telegram alert settings saved.',
+      config: {
+        botTokenConfigured: Boolean(cfg.botToken),
+        tokenSource: cfg.tokenSource,
+        adminChatId: cfg.adminChatId,
+        chatIdSource: cfg.chatIdSource,
+      },
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/admin/telegram-alerts/test') {
+    const limited = writeRate();
+    if (limited) return limited;
+    const auth = await requireAdminAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+
+    const result = await notifyAdminTelegram(
+      ctx,
+      '✅ پیام تست اعلان‌های مدیر (Partner)\nاز این پس هر فیش واریزی جدید یا پیام جدید در چت مدیریت بلافاصله اینجا برای شما ارسال می‌شود.'
+    );
+    if (!result.sent) {
+      const hint =
+        result.error && /initiate conversation|bot was blocked|chat not found/i.test(result.error)
+          ? ' — لطفاً ابتدا وارد ربات تلگرام خودتان شوید و یک بار دکمه Start (/start) را بزنید.'
+          : '';
+      return jsonResponse({ error: `${result.error || 'Failed to send test message'}${hint}` }, 400);
+    }
+    return jsonResponse({ message: 'Test Telegram notification sent! Check your bot chat.' });
   }
 
   if (method === 'GET' && pathname === '/api/admin/audit-logs') {

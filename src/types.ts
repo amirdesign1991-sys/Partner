@@ -277,3 +277,51 @@ export interface AdminAuditLog {
   ipAddress: string;
   createdAt: string;
 }
+
+export interface SupportMessage {
+  id: number;
+  userId: number;
+  senderRole: 'user' | 'admin';
+  adminIdentifier?: string;
+  body: string;
+  createdAt: string;
+}
+
+export interface AdminSupportThread {
+  userId: number;
+  accountNumber: number;
+  displayName: string;
+  photoData: string;
+  unreadCount: number;
+  lastMessage: string;
+  lastSenderRole: 'user' | 'admin';
+  lastMessageAt: string;
+}
+
+export interface AdminAlertsSummary {
+  pendingReceipts: number;
+  unreadSupportMessages: number;
+  unreadSupportUsers: number;
+  latestReceipt: {
+    id: number;
+    displayName: string;
+    accountNumber: number;
+    starsRequested: number;
+    usdCents: number;
+    createdAt: string;
+  } | null;
+  latestSupportMessage: {
+    userId: number;
+    displayName: string;
+    accountNumber: number;
+    body: string;
+    createdAt: string;
+  } | null;
+}
+
+export interface AdminTelegramAlertsConfig {
+  botTokenConfigured: boolean;
+  tokenSource: 'env' | 'db' | 'none';
+  adminChatId: string;
+  chatIdSource: 'env' | 'db' | 'none';
+}

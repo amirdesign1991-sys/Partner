@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Ban,
+  Bell,
   CheckCircle2,
   Coins,
   DollarSign,
   Eye,
+  Headphones,
   KeyRound,
   Lock,
   Receipt,
   Save,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -16,17 +19,21 @@ import {
   Wallet,
   XCircle,
 } from 'lucide-react';
-import { apiRequest, formatLocalizedDate } from '../api.ts';
+import { ApiError, apiRequest, formatLocalizedDate } from '../api.ts';
 import { TRANSLATIONS, localizeProfileFields, type Lang } from '../i18n.ts';
 import type {
   AdminAccountingData,
+  AdminAlertsSummary,
   AdminAuditLog,
   AdminConversationItem,
   AdminReportItem,
+  AdminSupportThread,
+  AdminTelegramAlertsConfig,
   DepositWalletConfig,
   LivePricingConfig,
   PaymentReceiptItem,
   ProfileItem,
+  SupportMessage,
 } from '../types.ts';
 
 interface AdminStatus {
@@ -37,15 +44,28 @@ interface AdminStatus {
 
 interface AdminConsoleViewProps {
   lang: Lang;
+  adminToken: string | null;
+  adminInfo: { identifier: string; displayName: string } | null;
+  adminAlerts?: AdminAlertsSummary | null;
+  onAdminLogin: (token: string, admin: { identifier: string; displayName: string }) => void;
+  onAdminLogout: () => void;
+  onRefreshAlerts?: () => void;
   onPricingUpdated?: () => void;
 }
 
-export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPricingUpdated }) => {
+export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
+  lang,
+  adminToken,
+  adminInfo,
+  adminAlerts,
+  onAdminLogin,
+  onAdminLogout,
+  onRefreshAlerts,
+  onPricingUpdated,
+}) => {
   const t = TRANSLATIONS[lang].admin;
   const discT = TRANSLATIONS[lang].discovery;
 
-  const [adminToken, setAdminToken] = useState<string | null>(null);
-  const [adminInfo, setAdminInfo] = useState<{ identifier: string; displayName: string } | null>(null);
   const [status, setStatus] = useState<AdminStatus | null>(null);
 
   const [adminIdentifier, setAdminIdentifier] = useState('admin@hammasir.local');
@@ -62,7 +82,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
   const [authBusy, setAuthBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    'accounting' | 'receipts' | 'profiles' | 'chats' | 'reports' | 'audit'
+    'accounting' | 'receipts' | 'support' | 'profiles' | 'chats' | 'reports' | 'audit'
   >('accounting');
 
   const [accounting, setAccounting] = useState<AdminAccountingData | null>(null);
@@ -75,9 +95,21 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
   });
   const [savingWallet, setSavingWallet] = useState(false);
 
+  const [telegramCfg, setTelegramCfg] = useState<AdminTelegramAlertsConfig | null>(null);
+  const [telegramBotTokenDraft, setTelegramBotTokenDraft] = useState('');
+  const [telegramChatIdDraft, setTelegramChatIdDraft] = useState('');
+  const [savingTelegram, setSavingTelegram] = useState(false);
+  const [testingTelegram, setTestingTelegram] = useState(false);
+
   const [receipts, setReceipts] = useState<PaymentReceiptItem[]>([]);
   const [receiptNotes, setReceiptNotes] = useState<Record<number, string>>({});
   const [zoomedReceipt, setZoomedReceipt] = useState<PaymentReceiptItem | null>(null);
+
+  const [supportThreads, setSupportThreads] = useState<AdminSupportThread[]>([]);
+  const [selectedSupportUserId, setSelectedSupportUserId] = useState<number | null>(null);
+  const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
+  const [supportReplyDraft, setSupportReplyDraft] = useState('');
+  const [sendingSupportReply, setSendingSupportReply] = useState(false);
 
   const [profiles, setProfiles] = useState<ProfileItem[]>([]);
   const [starDeltaDraft, setStarDeltaDraft] = useState<Record<number, string>>({});
@@ -121,9 +153,11 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
   const loadConsoleData = async (token: string) => {
     setConsoleError(null);
     try {
-      const [accRes, recRes, pRes, cRes, rRes, aRes] = await Promise.all([
+      const [accRes, recRes, supRes, tgRes, pRes, cRes, rRes, aRes] = await Promise.all([
         apiRequest<AdminAccountingData>('/api/admin/accounting', { token }),
         apiRequest<{ receipts: PaymentReceiptItem[] }>('/api/admin/receipts', { token }),
+        apiRequest<{ threads: AdminSupportThread[] }>('/api/admin/support/threads', { token }),
+        apiRequest<AdminTelegramAlertsConfig>('/api/admin/telegram-alerts', { token }),
         apiRequest<{ profiles: ProfileItem[] }>('/api/admin/profiles', { token }),
         apiRequest<{ conversations: AdminConversationItem[] }>('/api/admin/conversations', { token }),
         apiRequest<{ reports: AdminReportItem[] }>('/api/admin/reports', { token }),
@@ -135,11 +169,19 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
         setWalletDraft(accRes.pricing.depositWallet);
       }
       setReceipts(recRes.receipts);
+      setSupportThreads(supRes.threads);
+      setTelegramCfg(tgRes);
+      setTelegramChatIdDraft(tgRes.adminChatId || '');
       setProfiles(pRes.profiles);
       setConversations(cRes.conversations);
       setReports(rRes.reports);
       setAuditLogs(aRes.logs);
+      onRefreshAlerts?.();
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        onAdminLogout();
+        return;
+      }
       setConsoleError(err instanceof Error ? err.message : 'Failed to load admin data');
     }
   };
@@ -149,6 +191,31 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
       loadConsoleData(adminToken);
     }
   }, [adminToken]);
+
+  const loadSupportThreadMessages = async (userId: number) => {
+    if (!adminToken) return;
+    try {
+      const res = await apiRequest<{ messages: SupportMessage[] }>(
+        `/api/admin/support/${userId}/messages`,
+        { token: adminToken }
+      );
+      setSupportMessages(res.messages);
+      setSupportThreads((prev) =>
+        prev.map((th) => (th.userId === userId ? { ...th, unreadCount: 0 } : th))
+      );
+      onRefreshAlerts?.();
+    } catch (err) {
+      setConsoleError(err instanceof Error ? err.message : 'Failed to load support messages');
+    }
+  };
+
+  useEffect(() => {
+    if (adminToken && activeTab === 'support' && selectedSupportUserId) {
+      loadSupportThreadMessages(selectedSupportUserId);
+      const id = window.setInterval(() => loadSupportThreadMessages(selectedSupportUserId), 10000);
+      return () => window.clearInterval(id);
+    }
+  }, [adminToken, activeTab, selectedSupportUserId]);
 
   const handleBootstrap = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,10 +282,11 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
         method: 'POST',
         body: { mfaChallengeToken, code: mfaCode },
       });
-      setAdminToken(res.adminToken);
-      setAdminInfo(res.admin);
+      onAdminLogin(res.adminToken, res.admin);
       setMfaChallengeToken(null);
       setBootstrapSecretInfo(null);
+      setPassword('');
+      setMfaCode('');
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Invalid MFA code');
     } finally {
@@ -272,6 +340,107 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
       setConsoleError(err instanceof Error ? err.message : 'Failed to save deposit wallet');
     } finally {
       setSavingWallet(false);
+    }
+  };
+
+  const handleSaveTelegramAlerts = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken) return;
+    setSavingTelegram(true);
+    setConsoleMessage(null);
+    setConsoleError(null);
+    try {
+      const res = await apiRequest<{ message: string; config: AdminTelegramAlertsConfig }>(
+        '/api/admin/telegram-alerts',
+        {
+          method: 'PUT',
+          token: adminToken,
+          body: {
+            adminChatId: telegramChatIdDraft.trim(),
+            botToken: telegramBotTokenDraft.trim(),
+          },
+        }
+      );
+      setTelegramCfg(res.config);
+      setTelegramChatIdDraft(res.config.adminChatId || '');
+      setTelegramBotTokenDraft('');
+      setConsoleMessage(res.message);
+    } catch (err) {
+      setConsoleError(err instanceof Error ? err.message : 'Failed to save Telegram alert settings');
+    } finally {
+      setSavingTelegram(false);
+    }
+  };
+
+  const handleTestTelegramAlert = async () => {
+    if (!adminToken) return;
+    setTestingTelegram(true);
+    setConsoleMessage(null);
+    setConsoleError(null);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/admin/telegram-alerts/test', {
+        method: 'POST',
+        token: adminToken,
+      });
+      setConsoleMessage(res.message);
+    } catch (err) {
+      setConsoleError(err instanceof Error ? err.message : 'Telegram test alert failed');
+    } finally {
+      setTestingTelegram(false);
+    }
+  };
+
+  const handleAutoDetectTelegramId = () => {
+    const tgUser = (
+      window as unknown as {
+        Telegram?: { WebApp?: { initDataUnsafe?: { user?: { id?: number | string } } } };
+      }
+    ).Telegram?.WebApp?.initDataUnsafe?.user;
+    if (tgUser?.id) {
+      setTelegramChatIdDraft(String(tgUser.id));
+    } else {
+      setConsoleError(
+        lang === 'fa'
+          ? 'آیدی تلگرام فقط هنگام باز کردن مینی‌اپ داخل تلگرام خودکار خوانده می‌شود. می‌توانید آیدی عددی خودتان را دستی وارد کنید.'
+          : 'Telegram user ID auto-detection works when opened inside the Telegram Mini App.'
+      );
+    }
+  };
+
+  const handleSendSupportReply = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminToken || !selectedSupportUserId || !supportReplyDraft.trim()) return;
+    setSendingSupportReply(true);
+    setConsoleError(null);
+    try {
+      const res = await apiRequest<{ message: SupportMessage }>(
+        `/api/admin/support/${selectedSupportUserId}/messages`,
+        {
+          method: 'POST',
+          token: adminToken,
+          body: { body: supportReplyDraft.trim() },
+        }
+      );
+      setSupportMessages((prev) => [...prev, res.message]);
+      setSupportReplyDraft('');
+      setSupportThreads((prev) =>
+        prev.map((th) =>
+          th.userId === selectedSupportUserId
+            ? {
+                ...th,
+                lastMessage: res.message.body,
+                lastSenderRole: 'admin',
+                lastMessageAt: res.message.createdAt,
+                unreadCount: 0,
+              }
+            : th
+        )
+      );
+      onRefreshAlerts?.();
+    } catch (err) {
+      setConsoleError(err instanceof Error ? err.message : 'Failed to send reply');
+    } finally {
+      setSendingSupportReply(false);
     }
   };
 
@@ -607,7 +776,20 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
     );
   }
 
-  const pendingReceiptsCount = receipts.filter((r) => r.status === 'pending').length;
+  const pendingReceiptsCount = Math.max(
+    receipts.filter((r) => r.status === 'pending').length,
+    adminAlerts?.pendingReceipts ?? 0
+  );
+  const unreadSupportCount = Math.max(
+    supportThreads.reduce((acc, th) => acc + th.unreadCount, 0),
+    adminAlerts?.unreadSupportMessages ?? 0
+  );
+  const unreadSupportUsersCount = Math.max(
+    supportThreads.filter((th) => th.unreadCount > 0).length,
+    adminAlerts?.unreadSupportUsers ?? 0
+  );
+  const selectedSupportThread =
+    supportThreads.find((th) => th.userId === selectedSupportUserId) || null;
 
   return (
     <div className="space-y-6">
@@ -625,6 +807,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
             {[
               { id: 'accounting', label: t.tabs.accounting },
               { id: 'receipts', label: t.tabs.receipts(pendingReceiptsCount) },
+              { id: 'support', label: t.tabs.support(unreadSupportCount) },
               { id: 'profiles', label: t.tabs.profiles(profiles.length) },
               { id: 'chats', label: t.tabs.chats(conversations.length) },
               { id: 'reports', label: t.tabs.reports(reports.filter((r) => r.status === 'open').length) },
@@ -633,7 +816,12 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id as typeof activeTab)}
+                onClick={() => {
+                  setActiveTab(tab.id as typeof activeTab);
+                  if (tab.id === 'receipts' || tab.id === 'support') {
+                    if (adminToken) loadConsoleData(adminToken);
+                  }
+                }}
                 className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                   activeTab === tab.id ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-600 hover:text-zinc-900'
                 }`}
@@ -646,8 +834,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
           <button
             type="button"
             onClick={() => {
-              setAdminToken(null);
-              setAdminInfo(null);
+              onAdminLogout();
               setSelectedConv(null);
             }}
             className="px-3 py-1.5 text-xs font-medium border border-zinc-200 rounded-lg text-zinc-700 hover:bg-zinc-50 whitespace-nowrap shrink-0"
@@ -656,6 +843,54 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
           </button>
         </div>
       </section>
+
+      {(pendingReceiptsCount > 0 || unreadSupportCount > 0) && (
+        <section className="rounded-xl border border-amber-200 bg-amber-50 px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3 text-xs text-amber-950">
+            <Bell className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+            <div className="space-y-0.5">
+              {pendingReceiptsCount > 0 && (
+                <div className="font-semibold">{t.liveAlerts.pendingReceipts(pendingReceiptsCount)}</div>
+              )}
+              {unreadSupportCount > 0 && (
+                <div className="font-semibold">
+                  {t.liveAlerts.unreadSupport(unreadSupportCount, Math.max(1, unreadSupportUsersCount))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {pendingReceiptsCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('receipts');
+                  if (adminToken) loadConsoleData(adminToken);
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] whitespace-nowrap"
+              >
+                {t.liveAlerts.viewReceiptsBtn}
+              </button>
+            )}
+            {unreadSupportCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('support');
+                  if (adminAlerts?.latestSupportMessage?.userId) {
+                    setSelectedSupportUserId(adminAlerts.latestSupportMessage.userId);
+                  }
+                  if (adminToken) loadConsoleData(adminToken);
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-zinc-900 text-white rounded-lg hover:bg-zinc-800 whitespace-nowrap"
+              >
+                {t.liveAlerts.openSupportBtn}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {consoleMessage && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
@@ -800,6 +1035,88 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
                 placeholder={t.accountingSection.walletNotePlaceholder}
                 className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7]"
               />
+            </div>
+          </form>
+
+          {/* Telegram Bot Push Alerts Configuration */}
+          <form onSubmit={handleSaveTelegramAlerts} className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+              <div>
+                <div className="flex items-center gap-2 text-base font-bold text-zinc-900">
+                  <Bell className="w-4 h-4 text-[#0F766E]" />
+                  <h2>{t.accountingSection.telegramTitle}</h2>
+                </div>
+                <p className="text-xs text-zinc-500 mt-0.5">{t.accountingSection.telegramSubtitle}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleTestTelegramAlert}
+                  disabled={testingTelegram}
+                  className="px-3.5 py-2 text-xs font-medium border border-zinc-200 bg-[#FAF9F7] text-zinc-800 rounded-lg hover:bg-zinc-100 whitespace-nowrap"
+                >
+                  {testingTelegram ? t.accountingSection.telegramTestingBtn : t.accountingSection.telegramTestBtn}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTelegram}
+                  className="flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingTelegram ? t.accountingSection.telegramSavingBtn : t.accountingSection.telegramSaveBtn}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-zinc-700">
+                  {t.accountingSection.telegramTokenLabel}
+                </label>
+                <input
+                  type="password"
+                  dir="ltr"
+                  disabled={telegramCfg?.tokenSource === 'env'}
+                  value={telegramBotTokenDraft}
+                  onChange={(e) => setTelegramBotTokenDraft(e.target.value)}
+                  placeholder={
+                    telegramCfg?.tokenSource === 'env'
+                      ? t.accountingSection.telegramEnvManaged
+                      : telegramCfg?.botTokenConfigured
+                      ? t.accountingSection.telegramTokenConfigured
+                      : t.accountingSection.telegramTokenPlaceholder
+                  }
+                  className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num disabled:opacity-70"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-zinc-700">
+                    {t.accountingSection.telegramChatIdLabel}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectTelegramId}
+                    className="text-[11px] font-medium text-[#0F766E] hover:underline"
+                  >
+                    {t.accountingSection.telegramDetectIdBtn}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  dir="ltr"
+                  disabled={telegramCfg?.chatIdSource === 'env'}
+                  value={telegramChatIdDraft}
+                  onChange={(e) => setTelegramChatIdDraft(e.target.value)}
+                  placeholder={
+                    telegramCfg?.chatIdSource === 'env'
+                      ? t.accountingSection.telegramEnvManaged
+                      : t.accountingSection.telegramChatIdPlaceholder
+                  }
+                  className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num disabled:opacity-70"
+                />
+              </div>
             </div>
           </form>
 
@@ -1117,6 +1434,153 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({ lang, onPric
             </div>
           )}
         </section>
+      )}
+
+      {activeTab === 'support' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <section className="lg:col-span-5 rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
+            <div className="space-y-1 border-b border-zinc-100 pb-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-zinc-900">
+                <Headphones className="w-4 h-4 text-[#0F766E]" />
+                <h2>{t.supportSection.title}</h2>
+              </div>
+              <p className="text-xs text-zinc-500">{t.supportSection.subtitle}</p>
+            </div>
+
+            {supportThreads.length === 0 ? (
+              <p className="text-xs text-zinc-500 py-6 text-center">{t.supportSection.emptyThreads}</p>
+            ) : (
+              <div className="space-y-2 max-h-[460px] overflow-y-auto">
+                {supportThreads.map((th) => (
+                  <button
+                    key={th.userId}
+                    type="button"
+                    onClick={() => setSelectedSupportUserId(th.userId)}
+                    className={`w-full p-3 rounded-lg border flex items-center gap-3 transition-colors ${
+                      lang === 'fa' ? 'text-right' : 'text-left'
+                    } ${
+                      selectedSupportUserId === th.userId
+                        ? 'border-[#0F766E] bg-[#0F766E]/5'
+                        : 'border-zinc-200 hover:bg-zinc-50'
+                    }`}
+                  >
+                    {th.photoData ? (
+                      <img
+                        src={th.photoData}
+                        alt={th.displayName}
+                        className="w-10 h-10 rounded-lg object-cover shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-zinc-100 text-zinc-600 flex items-center justify-center text-xs font-bold shrink-0">
+                        #{th.accountNumber}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-zinc-900 truncate">
+                          {th.displayName}{' '}
+                          <span className="font-mono-num font-normal text-zinc-500">#{th.accountNumber}</span>
+                        </span>
+                        {th.unreadCount > 0 && (
+                          <span className="text-[11px] font-bold text-white bg-red-600 px-1.5 py-0.5 rounded shrink-0">
+                            {t.supportSection.unreadTag(th.unreadCount)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-600 truncate mt-0.5">{th.lastMessage}</p>
+                      <div className="text-[11px] text-zinc-400 tabular-nums mt-0.5">
+                        {formatLocalizedDate(th.lastMessageAt, lang)}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="lg:col-span-7 rounded-xl border border-zinc-200 bg-white flex flex-col min-h-[480px]">
+            {!selectedSupportThread ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-10 text-center text-xs text-zinc-500 space-y-2">
+                <Headphones className="w-8 h-8 text-zinc-300" />
+                <p>{t.supportSection.selectThreadHint}</p>
+              </div>
+            ) : (
+              <>
+                <div className="px-5 py-4 border-b border-zinc-100 flex items-center gap-3">
+                  {selectedSupportThread.photoData ? (
+                    <img
+                      src={selectedSupportThread.photoData}
+                      alt={selectedSupportThread.displayName}
+                      className="w-9 h-9 rounded-lg object-cover shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg bg-zinc-100 flex items-center justify-center text-xs font-bold">
+                      #{selectedSupportThread.accountNumber}
+                    </div>
+                  )}
+                  <div>
+                    <div className="text-sm font-bold text-zinc-900">
+                      {selectedSupportThread.displayName}{' '}
+                      <span className="font-mono-num text-xs font-normal text-zinc-500">
+                        #{selectedSupportThread.accountNumber}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex-1 p-5 space-y-3 overflow-y-auto max-h-[340px]">
+                  {supportMessages.map((m) => {
+                    const isAdmin = m.senderRole === 'admin';
+                    return (
+                      <div key={m.id} className={`flex ${isAdmin ? 'justify-end' : 'justify-start'}`}>
+                        <div
+                          className={`max-w-[80%] rounded-xl px-4 py-2.5 text-sm leading-relaxed ${
+                            isAdmin
+                              ? 'bg-[#0F766E] text-white'
+                              : 'bg-[#FAF9F7] border border-zinc-200 text-zinc-900'
+                          }`}
+                        >
+                          {isAdmin && (
+                            <div className="text-[11px] font-semibold text-white/80 mb-0.5">
+                              {t.supportSection.adminYou}
+                            </div>
+                          )}
+                          <p className="whitespace-pre-wrap">{m.body}</p>
+                          <div
+                            className={`text-[11px] mt-1 tabular-nums ${
+                              isAdmin ? 'text-white/75' : 'text-zinc-400'
+                            }`}
+                          >
+                            {formatLocalizedDate(m.createdAt, lang)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <form onSubmit={handleSendSupportReply} className="p-4 border-t border-zinc-100 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={supportReplyDraft}
+                    disabled={sendingSupportReply}
+                    onChange={(e) => setSupportReplyDraft(e.target.value)}
+                    placeholder={t.supportSection.replyPlaceholder}
+                    className="flex-1 px-3.5 py-2.5 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-[#0F766E]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sendingSupportReply || !supportReplyDraft.trim()}
+                    className="px-4 py-2.5 text-sm font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>{sendingSupportReply ? t.supportSection.sendingReply : t.supportSection.replyBtn}</span>
+                  </button>
+                </form>
+              </>
+            )}
+          </section>
+        </div>
       )}
 
       {activeTab === 'profiles' && (

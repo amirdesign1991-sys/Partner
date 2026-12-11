@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from './api.ts';
 import { AdminConsoleView } from './components/AdminConsoleView.tsx';
 import { ChatWorkspace } from './components/ChatWorkspace.tsx';
@@ -6,9 +6,47 @@ import { DiscoveryView } from './components/DiscoveryView.tsx';
 import { OnboardingView } from './components/OnboardingView.tsx';
 import { StarsWalletModal } from './components/StarsWalletModal.tsx';
 import { TRANSLATIONS, type Lang } from './i18n.ts';
-import { DEFAULT_LIVE_PRICING, type LivePricingConfig, type ProfileItem, type UserAccount } from './types.ts';
+import {
+  DEFAULT_LIVE_PRICING,
+  type AdminAlertsSummary,
+  type LivePricingConfig,
+  type ProfileItem,
+  type UserAccount,
+} from './types.ts';
 
 type AppTab = 'discover' | 'chat' | 'account' | 'admin';
+
+interface AdminSession {
+  token: string;
+  admin: { identifier: string; displayName: string };
+}
+
+const ADMIN_SESSION_STORAGE_KEY = 'partner_admin_session';
+
+function playAdminAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const notes = [659.25, 880];
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.11 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.24);
+    });
+  } catch {
+    // ignore autoplay restriction
+  }
+}
 
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => {
@@ -36,6 +74,27 @@ export default function App() {
   const [profile, setProfile] = useState<ProfileItem | null>(null);
   const [walletOpen, setWalletOpen] = useState(false);
   const [livePricing, setLivePricing] = useState<LivePricingConfig>(DEFAULT_LIVE_PRICING);
+  const [adminSession, setAdminSession] = useState<AdminSession | null>(() => {
+    try {
+      const raw = sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<AdminSession>;
+      if (parsed && typeof parsed.token === 'string' && parsed.admin?.identifier) {
+        return {
+          token: parsed.token,
+          admin: {
+            identifier: parsed.admin.identifier,
+            displayName: parsed.admin.displayName || parsed.admin.identifier,
+          },
+        };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+  const [adminAlerts, setAdminAlerts] = useState<AdminAlertsSummary | null>(null);
+  const prevAlertTotalRef = useRef<number | null>(null);
 
   const refreshLivePricing = useCallback(async () => {
     try {
@@ -95,6 +154,58 @@ export default function App() {
     setActiveTab('discover');
   };
 
+  const handleAdminLogin = (token: string, admin: { identifier: string; displayName: string }) => {
+    const next: AdminSession = { token, admin };
+    setAdminSession(next);
+    try {
+      sessionStorage.setItem(ADMIN_SESSION_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleAdminLogout = useCallback(() => {
+    setAdminSession(null);
+    setAdminAlerts(null);
+    prevAlertTotalRef.current = null;
+    try {
+      sessionStorage.removeItem(ADMIN_SESSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refreshAdminAlerts = useCallback(async () => {
+    const token = adminSession?.token;
+    if (!token) return;
+    try {
+      const data = await apiRequest<AdminAlertsSummary>('/api/admin/alerts', { token });
+      const total = data.pendingReceipts + data.unreadSupportMessages;
+      if (prevAlertTotalRef.current !== null && total > prevAlertTotalRef.current) {
+        playAdminAlertChime();
+      }
+      prevAlertTotalRef.current = total;
+      setAdminAlerts(data);
+    } catch {
+      // ignore transient polling error
+    }
+  }, [adminSession?.token]);
+
+  useEffect(() => {
+    if (!adminSession?.token) {
+      setAdminAlerts(null);
+      prevAlertTotalRef.current = null;
+      return;
+    }
+    refreshAdminAlerts();
+    const id = window.setInterval(refreshAdminAlerts, 12000);
+    return () => window.clearInterval(id);
+  }, [adminSession?.token, refreshAdminAlerts]);
+
+  const adminAlertCount = adminAlerts
+    ? adminAlerts.pendingReceipts + adminAlerts.unreadSupportMessages
+    : 0;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F7] text-[#18181B]">
       {/* 3-Zone Top Bar Contract + Full-Width Mobile Tab Strip */}
@@ -115,7 +226,10 @@ export default function App() {
               { id: 'discover', label: t.nav.discover },
               { id: 'chat', label: t.nav.chat },
               { id: 'account', label: t.nav.account },
-              { id: 'admin', label: t.nav.admin },
+              {
+                id: 'admin',
+                label: adminAlertCount > 0 ? `${t.nav.admin} (${adminAlertCount})` : t.nav.admin,
+              },
             ].map((item) => (
               <button
                 key={item.id}
@@ -168,7 +282,10 @@ export default function App() {
             { id: 'discover', label: t.nav.discover },
             { id: 'chat', label: t.nav.chatShort },
             { id: 'account', label: t.nav.accountShort },
-            { id: 'admin', label: t.nav.adminShort },
+            {
+              id: 'admin',
+              label: adminAlertCount > 0 ? `${t.nav.adminShort} (${adminAlertCount})` : t.nav.adminShort,
+            },
           ].map((item) => (
             <button
               key={item.id}
@@ -225,7 +342,16 @@ export default function App() {
         )}
 
         {activeTab === 'admin' && (
-          <AdminConsoleView lang={lang} onPricingUpdated={refreshLivePricing} />
+          <AdminConsoleView
+            lang={lang}
+            adminToken={adminSession?.token ?? null}
+            adminInfo={adminSession?.admin ?? null}
+            adminAlerts={adminAlerts}
+            onAdminLogin={handleAdminLogin}
+            onAdminLogout={handleAdminLogout}
+            onRefreshAlerts={refreshAdminAlerts}
+            onPricingUpdated={refreshLivePricing}
+          />
         )}
       </main>
 

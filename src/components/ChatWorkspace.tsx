@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Flag, MessageCircle, Send, Shield, UserX, X } from 'lucide-react';
+import { Check, Flag, Headphones, MessageCircle, Send, Shield, UserX, X } from 'lucide-react';
 import { ApiError, apiRequest, formatLocalizedDate } from '../api.ts';
 import { TRANSLATIONS, localizeProfileFields, type Lang } from '../i18n.ts';
 import {
@@ -8,6 +8,7 @@ import {
   type IncomingRequest,
   type LivePricingConfig,
   type OutgoingRequest,
+  type SupportMessage,
   type UserAccount,
 } from '../types.ts';
 
@@ -36,6 +37,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const [incoming, setIncoming] = useState<IncomingRequest[]>([]);
   const [outgoing, setOutgoing] = useState<OutgoingRequest[]>([]);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [unreadSupportReplies, setUnreadSupportReplies] = useState(0);
+  const [supportSelected, setSupportSelected] = useState(false);
+  const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -65,20 +69,34 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         apiRequest<{ requests: OutgoingRequest[] }>('/api/conversation-requests/outgoing', {
           token: userToken,
         }),
-        apiRequest<{ conversations: ConversationSummary[] }>('/api/conversations', {
+        apiRequest<{ conversations: ConversationSummary[]; unreadSupportReplies?: number }>('/api/conversations', {
           token: userToken,
         }),
       ]);
       setIncoming(incRes.requests);
       setOutgoing(outRes.requests);
       setConversations(convRes.conversations);
-      if (convRes.conversations.length > 0 && !activeConvId) {
+      setUnreadSupportReplies(Number(convRes.unreadSupportReplies ?? 0));
+      if (convRes.conversations.length > 0 && !activeConvId && !supportSelected) {
         setActiveConvId(convRes.conversations[0].id);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load inbox');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadSupportMessages = async () => {
+    if (!userToken) return;
+    try {
+      const data = await apiRequest<{ messages: SupportMessage[] }>('/api/support/messages', {
+        token: userToken,
+      });
+      setSupportMessages(data.messages);
+      setUnreadSupportReplies(0);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load support chat');
     }
   };
 
@@ -108,12 +126,20 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   }, [userToken]);
 
   useEffect(() => {
-    if (userToken && activeConvId) {
+    if (userToken && supportSelected) {
+      loadSupportMessages();
+      const id = window.setInterval(loadSupportMessages, 10000);
+      return () => window.clearInterval(id);
+    }
+  }, [supportSelected, userToken]);
+
+  useEffect(() => {
+    if (userToken && activeConvId && !supportSelected) {
       loadMessages(activeConvId);
-    } else {
+    } else if (!supportSelected) {
       setMessages([]);
     }
-  }, [activeConvId, userToken]);
+  }, [activeConvId, supportSelected, userToken]);
 
   const handleRespondRequest = async (requestId: number, action: 'accept' | 'reject') => {
     if (!userToken || !user) return;
@@ -150,7 +176,27 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!userToken || !activeConvId || !draft.trim()) return;
+    if (!userToken || !draft.trim()) return;
+    if (supportSelected) {
+      setSending(true);
+      setError(null);
+      try {
+        const res = await apiRequest<{ message: SupportMessage }>('/api/support/messages', {
+          method: 'POST',
+          token: userToken,
+          body: { body: draft.trim() },
+        });
+        setSupportMessages((prev) => [...prev, res.message]);
+        setDraft('');
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to send support message');
+      } finally {
+        setSending(false);
+      }
+      return;
+    }
+
+    if (!activeConvId) return;
     setSending(true);
     setError(null);
     try {
@@ -304,6 +350,38 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             )}
           </section>
 
+          <section className="rounded-xl border border-zinc-200 bg-white p-4">
+            <button
+              type="button"
+              onClick={() => {
+                setSupportSelected(true);
+                setActiveConvId(null);
+              }}
+              className={`w-full p-3 rounded-lg flex items-center gap-3 transition-colors ${
+                lang === 'fa' ? 'text-right' : 'text-left'
+              } ${
+                supportSelected
+                  ? 'bg-[#0F766E]/10 text-zinc-900 ring-1 ring-[#0F766E]'
+                  : 'hover:bg-zinc-50 text-zinc-800'
+              }`}
+            >
+              <div className="w-10 h-10 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                <Headphones className="w-5 h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold truncate">{t.supportCardTitle}</span>
+                  {unreadSupportReplies > 0 && (
+                    <span className="font-mono-num text-[11px] font-bold text-white bg-red-600 px-1.5 py-0.5 rounded">
+                      {unreadSupportReplies}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-500 truncate mt-0.5">{t.supportCardSub}</p>
+              </div>
+            </button>
+          </section>
+
           <section className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <h2 className="text-sm font-bold text-zinc-900">{t.activeConvsTitle}</h2>
@@ -320,11 +398,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <button
                       key={conv.id}
                       type="button"
-                      onClick={() => setActiveConvId(conv.id)}
+                      onClick={() => {
+                        setSupportSelected(false);
+                        setActiveConvId(conv.id);
+                      }}
                       className={`w-full p-3 rounded-lg flex items-center gap-3 transition-colors ${
                         lang === 'fa' ? 'text-right' : 'text-left'
                       } ${
-                        activeConvId === conv.id
+                        !supportSelected && activeConvId === conv.id
                           ? 'bg-[#0F766E]/10 text-zinc-900'
                           : 'hover:bg-zinc-50 text-zinc-700'
                       }`}
@@ -382,7 +463,78 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </aside>
 
         <section className="lg:col-span-8 rounded-xl border border-zinc-200 bg-white flex flex-col min-h-[540px]">
-          {!activeConv || !activePeer ? (
+          {supportSelected ? (
+            <>
+              <div className="px-6 py-4 border-b border-zinc-100 flex items-center gap-3">
+                <div className="w-10 h-10 rounded-lg bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                  <Headphones className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-zinc-900">{t.supportCardTitle}</h3>
+                  <p className="text-xs text-zinc-500">{t.supportBadge}</p>
+                </div>
+              </div>
+
+              <div className="px-6 py-2.5 bg-[#FAF9F7] border-b border-zinc-100 flex items-center gap-2 text-xs text-zinc-600">
+                <Shield className="w-3.5 h-3.5 text-[#0F766E] shrink-0" />
+                <span>{t.supportBanner}</span>
+              </div>
+
+              <div className="flex-1 p-6 space-y-3 overflow-y-auto max-h-[380px]">
+                {supportMessages.length === 0 ? (
+                  <p className="text-xs text-zinc-500 text-center py-8">{t.supportEmpty}</p>
+                ) : (
+                  supportMessages.map((msg) => {
+                    const isMine = msg.senderRole === 'user';
+                    return (
+                      <div key={msg.id} className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}>
+                        <div
+                          className={`max-w-[78%] rounded-xl px-4 py-2.5 text-sm leading-relaxed ${
+                            isMine
+                              ? 'bg-[#0F766E] text-white'
+                              : 'bg-[#FAF9F7] border border-zinc-200 text-zinc-900'
+                          }`}
+                        >
+                          {!isMine && (
+                            <div className="text-[11px] font-bold text-[#0F766E] mb-0.5">
+                              {t.supportAdminLabel}
+                            </div>
+                          )}
+                          <p className="whitespace-pre-wrap">{msg.body}</p>
+                          <div
+                            className={`text-[11px] mt-1 tabular-nums ${
+                              isMine ? 'text-white/75' : 'text-zinc-400'
+                            }`}
+                          >
+                            {formatLocalizedDate(msg.createdAt, lang)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <form onSubmit={handleSendMessage} className="p-4 border-t border-zinc-100 flex items-center gap-3">
+                <input
+                  type="text"
+                  value={draft}
+                  disabled={sending}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={t.supportInputPlaceholder}
+                  className="flex-1 px-4 py-2.5 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-[#0F766E] disabled:opacity-60"
+                />
+                <button
+                  type="submit"
+                  disabled={sending || !draft.trim()}
+                  className="px-4 py-2.5 text-sm font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] disabled:opacity-50 flex items-center gap-2 whitespace-nowrap shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                  <span>{t.send}</span>
+                </button>
+              </form>
+            </>
+          ) : !activeConv || !activePeer ? (
             <div className="flex-1 flex flex-col items-center justify-center p-10 text-center space-y-2">
               <MessageCircle className="w-8 h-8 text-zinc-300" />
               <p className="text-sm font-medium text-zinc-700">{t.emptyPaneTitle}</p>

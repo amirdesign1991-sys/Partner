@@ -68,6 +68,8 @@ async function bootstrapNodeServer() {
           ADMIN_PASSCODE: process.env.ADMIN_PASSCODE,
           ADMIN_ALLOWLIST_IDS: process.env.ADMIN_ALLOWLIST_IDS,
           SESSION_SECRET: process.env.SESSION_SECRET,
+          TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
+          ADMIN_TELEGRAM_CHAT_ID: process.env.ADMIN_TELEGRAM_CHAT_ID,
         },
         sessionSecret,
         clientIp,

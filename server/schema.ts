@@ -194,6 +194,18 @@ export const SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_receipts_status ON payment_receipts(status, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_receipts_user ON payment_receipts(user_id, id DESC)`,
+  `CREATE TABLE IF NOT EXISTS support_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sender_role TEXT NOT NULL CHECK (sender_role IN ('user', 'admin')),
+    admin_identifier TEXT DEFAULT '',
+    body TEXT NOT NULL,
+    is_read_by_admin INTEGER NOT NULL DEFAULT 0,
+    is_read_by_user INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_support_msg_user ON support_messages(user_id, id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_support_msg_admin_unread ON support_messages(is_read_by_admin, sender_role, id DESC)`,
 ];
 
 export interface DepositWalletConfig {
