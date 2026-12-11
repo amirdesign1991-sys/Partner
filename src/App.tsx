@@ -20,7 +20,17 @@ export default function App() {
     }
   });
 
-  const [activeTab, setActiveTab] = useState<AppTab>('discover');
+  const [activeTab, setActiveTab] = useState<AppTab>(() => {
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      if (tabParam === 'chat' || tabParam === 'account' || tabParam === 'admin') {
+        return tabParam;
+      }
+    } catch {
+      // ignore
+    }
+    return 'discover';
+  });
   const [userToken, setUserToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [profile, setProfile] = useState<ProfileItem | null>(null);
@@ -87,9 +97,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F7] text-[#18181B]">
-      {/* 3-Zone Top Bar Contract */}
+      {/* 3-Zone Top Bar Contract + Full-Width Mobile Tab Strip */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-zinc-200">
-        <div className="max-w-7xl mx-auto px-6 py-3.5 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-3 md:gap-8">
           {/* Zone 1: Single text element Brand wordmark */}
           <button
             type="button"
@@ -99,8 +109,8 @@ export default function App() {
             partner
           </button>
 
-          {/* Zone 2: 4 concise single-line navigation links */}
-          <nav className="flex items-center gap-6 overflow-x-auto text-sm font-medium">
+          {/* Zone 2 (Desktop): 4 concise single-line navigation links */}
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             {[
               { id: 'discover', label: t.nav.discover },
               { id: 'chat', label: t.nav.chat },
@@ -123,11 +133,11 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Language Switcher & Primary Account / Stars Wallet Action */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setLang((prev) => (prev === 'en' ? 'fa' : 'en'))}
-              className="px-3 py-2 text-xs font-medium text-zinc-700 border border-zinc-200 bg-[#FAF9F7] hover:bg-zinc-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs font-medium text-zinc-700 border border-zinc-200 bg-[#FAF9F7] hover:bg-zinc-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {lang === 'en' ? 'فارسی' : 'English'}
             </button>
@@ -136,7 +146,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setWalletOpen(true)}
-                className="px-4 py-2 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 font-mono-num"
+                className="px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white bg-zinc-900 hover:bg-zinc-800 rounded-lg transition-colors whitespace-nowrap shrink-0 font-mono-num"
               >
                 {t.nav.accountBadge(user.accountNumber, user.starBalance)}
               </button>
@@ -144,13 +154,36 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('account')}
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D5F59] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3 sm:px-4 py-1.5 sm:py-2 text-xs font-medium text-white bg-[#0F766E] hover:bg-[#0D5F59] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 {t.nav.signUpLogin}
               </button>
             )}
           </div>
         </div>
+
+        {/* Mobile / Telegram Mini App 4-Tab Bar (always 100% visible without clipping) */}
+        <nav className="md:hidden grid grid-cols-4 border-t border-zinc-100 bg-[#FAF9F7]/80 px-2 text-xs font-medium">
+          {[
+            { id: 'discover', label: t.nav.discover },
+            { id: 'chat', label: t.nav.chatShort },
+            { id: 'account', label: t.nav.accountShort },
+            { id: 'admin', label: t.nav.adminShort },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id as AppTab)}
+              className={`py-2.5 px-1 text-center transition-colors whitespace-nowrap border-b-2 ${
+                activeTab === item.id
+                  ? 'border-[#0F766E] text-zinc-900 font-semibold bg-white/70'
+                  : 'border-transparent text-zinc-600'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8">

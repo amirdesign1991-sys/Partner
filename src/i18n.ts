@@ -104,8 +104,11 @@ export const TRANSLATIONS = {
     nav: {
       discover: 'Profiles',
       chat: 'Requests & Chat',
+      chatShort: 'Chat',
       account: 'Account & Sign Up',
+      accountShort: 'Account',
       admin: 'Admin Security',
+      adminShort: 'Admin',
       accountBadge: (num: number, stars: number) => `${stars} ★ · #${num}`,
       signUpLogin: 'Sign Up / Log In',
     },
@@ -477,8 +480,11 @@ export const TRANSLATIONS = {
     nav: {
       discover: 'پروفایل‌ها',
       chat: 'درخواست‌ها و چت',
+      chatShort: 'چت',
       account: 'ثبت‌نام و حساب',
+      accountShort: 'حساب',
       admin: 'پنل امنیتی مدیر',
+      adminShort: 'پنل مدیر',
       accountBadge: (num: number, stars: number) => `${stars} ★ · #${num}`,
       signUpLogin: 'ثبت‌نام یا ورود',
     },
