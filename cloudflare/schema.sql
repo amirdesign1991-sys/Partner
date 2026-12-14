@@ -220,3 +220,14 @@ CREATE TABLE IF NOT EXISTS support_messages (
 
 CREATE INDEX IF NOT EXISTS idx_support_msg_user ON support_messages(user_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_support_msg_admin_unread ON support_messages(is_read_by_admin, sender_role, id DESC);
+
+CREATE TABLE IF NOT EXISTS referrals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  referrer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  referred_user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  stars_awarded INTEGER NOT NULL DEFAULT 0,
+  reward_status TEXT NOT NULL DEFAULT 'awarded' CHECK (reward_status IN ('awarded', 'skipped_abuse', 'disabled')),
+  created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id, id DESC);

@@ -32,6 +32,7 @@ export const SAVE_PROFILE_COST_STARS = 30;
 export const REQUEST_COST_STARS = 10;
 export const START_CHAT_COST_STARS = 10;
 export const WELCOME_BONUS_STARS = 20;
+export const REFERRAL_BONUS_STARS = 10;
 
 export interface StarPackageConfig {
   id: string;
@@ -48,6 +49,7 @@ export interface DepositWalletConfig {
 
 export interface LivePricingConfig {
   welcomeBonus: number;
+  referralBonus: number;
   searchCost: number;
   profileViewCost: number;
   likeCost: number;
@@ -56,10 +58,12 @@ export interface LivePricingConfig {
   startChatCost: number;
   packages: StarPackageConfig[];
   depositWallet?: DepositWalletConfig;
+  botUsername?: string;
 }
 
 export const DEFAULT_LIVE_PRICING: LivePricingConfig = {
   welcomeBonus: WELCOME_BONUS_STARS,
+  referralBonus: REFERRAL_BONUS_STARS,
   searchCost: SEARCH_COST_STARS,
   profileViewCost: PROFILE_VIEW_COST_STARS,
   likeCost: LIKE_PROFILE_COST_STARS,
@@ -72,6 +76,7 @@ export const DEFAULT_LIVE_PRICING: LivePricingConfig = {
     network: 'USDT (TRC20)',
     note: '',
   },
+  botUsername: '',
 };
 
 export interface PaymentReceiptItem {
@@ -324,4 +329,25 @@ export interface AdminTelegramAlertsConfig {
   tokenSource: 'env' | 'db' | 'none';
   adminChatId: string;
   chatIdSource: 'env' | 'db' | 'none';
+  botUsername?: string;
 }
+
+export interface ReferralRecordItem {
+  id: number;
+  accountNumber: number;
+  displayName: string;
+  starsAwarded: number;
+  rewardStatus: 'awarded' | 'skipped_abuse' | 'disabled';
+  createdAt: string;
+}
+
+export interface ReferralSummary {
+  referralCode: string;
+  totalInvited: number;
+  awardedCount: number;
+  totalStarsEarned: number;
+  referralBonus: number;
+  botUsername: string;
+  recentReferrals: ReferralRecordItem[];
+}
+

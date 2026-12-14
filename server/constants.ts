@@ -41,6 +41,7 @@ export const LIKE_PROFILE_COST_STARS = 5;
 export const SAVE_PROFILE_COST_STARS = 30;
 export const CONVERSATION_REQUEST_COST_STARS = 10;
 export const START_CHAT_COST_STARS = 10;
+export const REFERRAL_BONUS_STARS = 10;
 
 export interface StarPackage {
   id: string;

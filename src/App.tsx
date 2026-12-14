@@ -22,6 +22,28 @@ interface AdminSession {
 }
 
 const ADMIN_SESSION_STORAGE_KEY = 'partner_admin_session';
+const REFERRAL_SESSION_KEY = 'partner_referral_code';
+
+function extractInitialReferralCode(): string {
+  try {
+    const tgParam = (
+      window as unknown as {
+        Telegram?: { WebApp?: { initDataUnsafe?: { start_param?: string } } };
+      }
+    ).Telegram?.WebApp?.initDataUnsafe?.start_param;
+    const params = new URLSearchParams(window.location.search);
+    const urlRef = params.get('ref') || params.get('startapp') || '';
+    const candidate = (tgParam || urlRef || '').trim();
+    if (/^(ref_)?\d{1,12}$/i.test(candidate)) {
+      const normalized = candidate.toLowerCase().startsWith('ref_') ? candidate.toLowerCase() : `ref_${candidate}`;
+      sessionStorage.setItem(REFERRAL_SESSION_KEY, normalized);
+      return normalized;
+    }
+    return sessionStorage.getItem(REFERRAL_SESSION_KEY) || '';
+  } catch {
+    return '';
+  }
+}
 
 function playAdminAlertChime() {
   try {
@@ -74,6 +96,7 @@ export default function App() {
   const [profile, setProfile] = useState<ProfileItem | null>(null);
   const [walletOpen, setWalletOpen] = useState(false);
   const [livePricing, setLivePricing] = useState<LivePricingConfig>(DEFAULT_LIVE_PRICING);
+  const [initialReferralCode] = useState<string>(() => extractInitialReferralCode());
   const [adminSession, setAdminSession] = useState<AdminSession | null>(() => {
     try {
       const raw = sessionStorage.getItem(ADMIN_SESSION_STORAGE_KEY);
@@ -335,6 +358,8 @@ export default function App() {
             user={user}
             profile={profile}
             userToken={userToken}
+            livePricing={livePricing}
+            initialReferralCode={initialReferralCode}
             onAuthSuccess={handleAuthSuccess}
             onOpenWallet={() => setWalletOpen(true)}
             onLogout={handleLogout}

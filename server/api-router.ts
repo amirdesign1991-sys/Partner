@@ -1,4 +1,5 @@
-import { AGE_BRACKETS, VALID_AGE_BRACKET_IDS, getAgeBracketForAge } from './constants.ts';
+import { AGE_BRACKETS, REFERRAL_BONUS_STARS, VALID_AGE_BRACKET_IDS, getAgeBracketForAge } from './constants.ts';
+import { findCountryAliases } from '../src/countries.ts';
 import {
   createBotChallenge,
   generateTotpCode,
@@ -207,6 +208,7 @@ async function logAdminAudit(
 async function resolveTelegramAlertsConfig(ctx: ApiContext): Promise<{
   botToken: string;
   adminChatId: string;
+  botUsername: string;
   tokenSource: 'env' | 'db' | 'none';
   chatIdSource: 'env' | 'db' | 'none';
 }> {
@@ -214,13 +216,14 @@ async function resolveTelegramAlertsConfig(ctx: ApiContext): Promise<{
   const envChatId = (ctx.env.ADMIN_TELEGRAM_CHAT_ID || '').trim();
 
   const rows = await ctx.db.all<{ key: string; value_text: string }>(
-    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('telegram_bot_token', 'admin_telegram_chat_id')`
+    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('telegram_bot_token', 'admin_telegram_chat_id', 'telegram_bot_username')`
   );
   const map = new Map<string, string>();
   for (const r of rows) map.set(r.key, String(r.value_text || '').trim());
 
   const dbToken = map.get('telegram_bot_token') || '';
   const dbChatId = map.get('admin_telegram_chat_id') || '';
+  const botUsername = (map.get('telegram_bot_username') || '').replace(/^@+/, '');
 
   const botToken = envToken || dbToken;
   const adminChatId = envChatId || dbChatId;
@@ -228,6 +231,7 @@ async function resolveTelegramAlertsConfig(ctx: ApiContext): Promise<{
   return {
     botToken,
     adminChatId,
+    botUsername,
     tokenSource: envToken ? 'env' : dbToken ? 'db' : 'none',
     chatIdSource: envChatId ? 'env' : dbChatId ? 'db' : 'none',
   };
@@ -554,6 +558,61 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         now
       );
 
+      // Process optional referral invite code (anti-abuse: only pays out when welcomeBonusGranted is true)
+      const rawReferralCode = String(body.referralCode || '')
+        .trim()
+        .replace(/^ref_/i, '')
+        .replace(/^#/, '');
+      const referrerCandidateId = /^\d{1,12}$/.test(rawReferralCode) ? Number(rawReferralCode) : 0;
+      let referralApplied = false;
+      if (referrerCandidateId > 0 && referrerCandidateId !== createdUserId) {
+        const referrerRow = await db.get<{ id: number; is_suspended: number }>(
+          `SELECT id, is_suspended FROM users WHERE id = ?`,
+          referrerCandidateId
+        );
+        if (referrerRow && !referrerRow.is_suspended) {
+          if (welcomeBonusGranted && pricing.referralBonus > 0) {
+            await db.run(
+              `UPDATE users SET star_balance = star_balance + ? WHERE id = ?`,
+              pricing.referralBonus,
+              referrerRow.id
+            );
+            const refBalRow = await db.get<{ star_balance: number }>(
+              `SELECT star_balance FROM users WHERE id = ?`,
+              referrerRow.id
+            );
+            const refNextBal = Number(refBalRow?.star_balance ?? 0);
+            await db.run(
+              `INSERT INTO star_transactions (user_id, delta, balance_after, tx_type, usd_amount_cents, description, created_at)
+               VALUES (?, ?, ?, 'welcome_bonus', 0, ?, ?)`,
+              referrerRow.id,
+              pricing.referralBonus,
+              refNextBal,
+              `Referral bonus: invited #${createdUserId} (+${pricing.referralBonus} ★)`,
+              now
+            );
+            await db.run(
+              `INSERT INTO referrals (referrer_user_id, referred_user_id, stars_awarded, reward_status, created_at)
+               VALUES (?, ?, ?, 'awarded', ?)`,
+              referrerRow.id,
+              createdUserId,
+              pricing.referralBonus,
+              now
+            );
+            referralApplied = true;
+          } else {
+            await db.run(
+              `INSERT INTO referrals (referrer_user_id, referred_user_id, stars_awarded, reward_status, created_at)
+               VALUES (?, ?, 0, ?, ?)`,
+              referrerRow.id,
+              createdUserId,
+              welcomeBonusGranted ? 'disabled' : 'skipped_abuse',
+              now
+            );
+          }
+        }
+      }
+
       const token = await signSessionToken(ctx.sessionSecret, { sub: createdUserId, role: 'user' });
       const profileRow = (await db.get<Record<string, unknown>>(
         'SELECT * FROM profiles WHERE owner_id = ?',
@@ -564,6 +623,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         {
           token,
           welcomeBonusGranted,
+          referralApplied,
           user: {
             id: createdUserId,
             accountNumber: createdUserId,
@@ -742,6 +802,52 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     });
   }
 
+  if (method === 'GET' && pathname === '/api/referrals/me') {
+    const limited = readRate();
+    if (limited) return limited;
+    const auth = await requireUserAuth(request, ctx);
+    if ('error' in auth) return auth.error;
+    const { user } = auth;
+
+    const pricing = await getLivePricingConfig(db, false);
+    const stats = await db.get<{ total_invited: number; awarded_count: number; total_stars_earned: number }>(
+      `SELECT COUNT(*) as total_invited,
+              SUM(CASE WHEN reward_status = 'awarded' THEN 1 ELSE 0 END) as awarded_count,
+              COALESCE(SUM(stars_awarded), 0) as total_stars_earned
+       FROM referrals
+       WHERE referrer_user_id = ?`,
+      user.id
+    );
+    const recentRows = await db.all<Record<string, unknown>>(
+      `SELECT r.id, r.referred_user_id, r.stars_awarded, r.reward_status, r.created_at,
+              COALESCE(p.account_number, r.referred_user_id) as account_number,
+              COALESCE(p.display_name, 'User') as display_name
+       FROM referrals r
+       LEFT JOIN profiles p ON p.owner_id = r.referred_user_id
+       WHERE r.referrer_user_id = ?
+       ORDER BY r.id DESC
+       LIMIT 20`,
+      user.id
+    );
+
+    return jsonResponse({
+      referralCode: `ref_${user.id}`,
+      totalInvited: Number(stats?.total_invited ?? 0),
+      awardedCount: Number(stats?.awarded_count ?? 0),
+      totalStarsEarned: Number(stats?.total_stars_earned ?? 0),
+      referralBonus: pricing.referralBonus,
+      botUsername: pricing.botUsername,
+      recentReferrals: recentRows.map((r) => ({
+        id: Number(r.id),
+        accountNumber: Number(r.account_number),
+        displayName: String(r.display_name || `User #${r.referred_user_id}`),
+        starsAwarded: Number(r.stars_awarded),
+        rewardStatus: String(r.reward_status) as 'awarded' | 'skipped_abuse' | 'disabled',
+        createdAt: String(r.created_at),
+      })),
+    });
+  }
+
   if (method === 'GET' && pathname === '/api/stars/receipts/mine') {
     const limited = readRate();
     if (limited) return limited;
@@ -915,6 +1021,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     const body = await readJsonBody(request);
     const limit = Math.min(30, Math.max(1, Number(body.limit) || 24));
     const gender = body.gender === 'female' || body.gender === 'male' ? body.gender : null;
+    const country = String(body.country || '').trim();
     const city = String(body.city || '').trim();
     const rawBrackets = Array.isArray(body.ageBrackets)
       ? body.ageBrackets.map((s) => String(s).trim()).filter((s) => VALID_AGE_BRACKET_IDS.has(s))
@@ -935,9 +1042,19 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       conditions.push(`p.gender = ?`);
       params.push(gender);
     }
+    if (country) {
+      const aliases = findCountryAliases(country)
+        .map((a) => a.trim().toLowerCase())
+        .filter(Boolean);
+      if (aliases.length > 0) {
+        const placeholders = aliases.map(() => '?').join(', ');
+        conditions.push(`LOWER(TRIM(p.country)) IN (${placeholders})`);
+        params.push(...aliases);
+      }
+    }
     if (city) {
-      conditions.push(`(p.city LIKE ? OR p.approx_location LIKE ?)`);
-      params.push(`%${city}%`, `%${city}%`);
+      conditions.push(`(p.country LIKE ? OR p.city LIKE ? OR p.approx_location LIKE ?)`);
+      params.push(`%${city}%`, `%${city}%`, `%${city}%`);
     }
     if (rawBrackets.length > 0) {
       const placeholders = rawBrackets.map(() => '?').join(', ');
@@ -2132,6 +2249,10 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     const body = await readJsonBody(request);
     const settingPairs: [string, number][] = [
       ['welcome_bonus', Number(body.welcomeBonus)],
+      [
+        'referral_bonus',
+        body.referralBonus === undefined ? REFERRAL_BONUS_STARS : Number(body.referralBonus),
+      ],
       ['search_cost', Number(body.searchCost)],
       ['profile_view_cost', Number(body.profileViewCost)],
       ['like_cost', Number(body.likeCost)],
@@ -2984,6 +3105,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       tokenSource: cfg.tokenSource,
       adminChatId: cfg.adminChatId,
       chatIdSource: cfg.chatIdSource,
+      botUsername: cfg.botUsername,
     });
   }
 
@@ -2997,12 +3119,17 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
     const adminChatId = String(body.adminChatId || '').trim();
     const botToken = String(body.botToken || '').trim();
     const clearBotToken = Boolean(body.clearBotToken);
+    const hasBotUsername = body.botUsername !== undefined;
+    const botUsername = String(body.botUsername || '').trim().replace(/^@+/, '');
 
     if (adminChatId.length > 64 || (adminChatId.length > 0 && !/^-?\d{4,30}$/.test(adminChatId))) {
       return jsonResponse({ error: 'Telegram Chat ID must be a valid numeric ID (e.g. 123456789).' }, 400);
     }
     if (botToken.length > 0 && (botToken.length < 20 || botToken.length > 160 || !botToken.includes(':'))) {
       return jsonResponse({ error: 'BotFather token format looks invalid (expected digits:secret).' }, 400);
+    }
+    if (hasBotUsername && botUsername.length > 0 && !/^[a-zA-Z0-9_]{3,64}$/.test(botUsername)) {
+      return jsonResponse({ error: 'Bot username must contain 3–64 letters, numbers, or underscores (without @).' }, 400);
     }
 
     const now = new Date().toISOString();
@@ -3013,6 +3140,16 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       adminChatId,
       now
     );
+
+    if (hasBotUsername) {
+      await db.run(
+        `INSERT INTO platform_runtime_config (key, value_text, updated_at)
+         VALUES ('telegram_bot_username', ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_text = excluded.value_text, updated_at = excluded.updated_at`,
+        botUsername,
+        now
+      );
+    }
 
     if (clearBotToken) {
       await db.run(
@@ -3037,7 +3174,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
       'UPDATE_TELEGRAM_ALERTS',
       'telegram_alerts',
       adminChatId || 'none',
-      `Updated Telegram alert configuration (chatId=${adminChatId || 'cleared'}, tokenUpdated=${botToken.length > 0 || clearBotToken})`
+      `Updated Telegram settings (chatId=${adminChatId || 'cleared'}, bot=${botUsername || 'unchanged'}, tokenUpdated=${botToken.length > 0 || clearBotToken})`
     );
 
     const cfg = await resolveTelegramAlertsConfig(ctx);
@@ -3048,6 +3185,7 @@ export async function handleApiRequest(request: Request, ctx: ApiContext): Promi
         tokenSource: cfg.tokenSource,
         adminChatId: cfg.adminChatId,
         chatIdSource: cfg.chatIdSource,
+        botUsername: cfg.botUsername,
       },
     });
   }

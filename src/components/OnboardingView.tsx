@@ -1,14 +1,37 @@
 import React, { useEffect, useState } from 'react';
-import { Camera, CheckCircle2, Lock, RefreshCw, ShieldAlert, Star, Trash2, UserCheck } from 'lucide-react';
+import {
+  Camera,
+  Check,
+  CheckCircle2,
+  Copy,
+  Gift,
+  Lock,
+  RefreshCw,
+  Share2,
+  ShieldAlert,
+  Star,
+  Trash2,
+  UserCheck,
+} from 'lucide-react';
 import { apiRequest, formatLocalizedDate, getStableDeviceFingerprint } from '../api.ts';
+import { WORLD_COUNTRIES } from '../countries.ts';
 import { AGE_BRACKET_LABELS, TRANSLATIONS, localizeProfileFields, type Lang } from '../i18n.ts';
-import { AGE_BRACKETS, type ProfileItem, type StarTransaction, type UserAccount } from '../types.ts';
+import {
+  AGE_BRACKETS,
+  type LivePricingConfig,
+  type ProfileItem,
+  type ReferralSummary,
+  type StarTransaction,
+  type UserAccount,
+} from '../types.ts';
 
 interface OnboardingViewProps {
   lang: Lang;
   user: UserAccount | null;
   profile: ProfileItem | null;
   userToken: string | null;
+  livePricing: LivePricingConfig;
+  initialReferralCode?: string;
   onAuthSuccess: (token: string, user: UserAccount, profile: ProfileItem | null) => void;
   onOpenWallet: () => void;
   onLogout: () => void;
@@ -19,6 +42,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   user,
   profile,
   userToken,
+  livePricing,
+  initialReferralCode = '',
   onAuthSuccess,
   onOpenWallet,
   onLogout,
@@ -41,12 +66,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   const [displayName, setDisplayName] = useState('');
   const [gender, setGender] = useState<'female' | 'male'>('female');
   const [age, setAge] = useState<number>(26);
-  const [country, setCountry] = useState(lang === 'fa' ? 'ایران' : 'Iran');
+  const [selectedCountryCode, setSelectedCountryCode] = useState<string>('IR');
+  const [customCountry, setCustomCountry] = useState('');
   const [city, setCity] = useState(lang === 'fa' ? 'تهران' : 'Tehran');
   const [approxLocation, setApproxLocation] = useState('');
   const [seekingGender, setSeekingGender] = useState<'female' | 'male'>('male');
   const [seekingAgeBrackets, setSeekingAgeBrackets] = useState<string[]>(['23-27', '28-32']);
   const [bio, setBio] = useState('');
+  const [referralCode, setReferralCode] = useState(initialReferralCode);
   const [photoData, setPhotoData] = useState('');
   const [photoError, setPhotoError] = useState<string | null>(null);
 
@@ -55,6 +82,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   const [createdBanner, setCreatedBanner] = useState<{ accountNumber: number; bonusGranted: boolean } | null>(null);
 
   const [ledger, setLedger] = useState<StarTransaction[]>([]);
+  const [referralSummary, setReferralSummary] = useState<ReferralSummary | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteMsg, setDeleteMsg] = useState<string | null>(null);
@@ -76,12 +105,20 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   useEffect(() => {
     if (!userToken) {
       setLedger([]);
+      setReferralSummary(null);
       return;
     }
     apiRequest<{ starBalance: number; transactions: StarTransaction[] }>('/api/stars/wallet', {
       token: userToken,
     })
       .then((res) => setLedger(res.transactions))
+      .catch(() => {
+        // ignore
+      });
+    apiRequest<ReferralSummary>('/api/referrals/me', {
+      token: userToken,
+    })
+      .then((res) => setReferralSummary(res))
       .catch(() => {
         // ignore
       });
@@ -154,6 +191,16 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
     setSubmitting(true);
     try {
+      const matchedCountry = WORLD_COUNTRIES.find((c) => c.code === selectedCountryCode);
+      const effectiveCountry =
+        selectedCountryCode === '__other__'
+          ? customCountry.trim()
+          : matchedCountry
+          ? lang === 'fa'
+            ? matchedCountry.fa
+            : matchedCountry.en
+          : customCountry.trim();
+
       const res = await apiRequest<{
         token: string;
         welcomeBonusGranted: boolean;
@@ -168,13 +215,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           displayName,
           gender,
           age: Number(age),
-          country,
+          country: effectiveCountry,
           city,
           approxLocation,
           seekingGender,
           seekingAgeBrackets,
           photoData,
           bio,
+          referralCode: referralCode.trim() || undefined,
           deviceFingerprint: getStableDeviceFingerprint(),
           challengeToken: challenge.challengeToken,
           challengeAnswer,
@@ -370,6 +418,107 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               </div>
             </div>
           )}
+
+          {/* Viral Invite & Referral Reward Card */}
+          {(() => {
+            const refCode = referralSummary?.referralCode || `ref_${user.accountNumber}`;
+            const botUser = (referralSummary?.botUsername || livePricing.botUsername || '').replace(/^@+/, '');
+            const inviteUrl = botUser
+              ? `https://t.me/${botUser}?startapp=${encodeURIComponent(refCode)}`
+              : `${window.location.origin}/?ref=${encodeURIComponent(refCode)}`;
+            const rewardAmount = referralSummary?.referralBonus ?? livePricing.referralBonus ?? 10;
+            const shareText = t.shareInviteText(rewardAmount);
+            const tgShareHref = `https://t.me/share/url?url=${encodeURIComponent(inviteUrl)}&text=${encodeURIComponent(shareText)}`;
+
+            const handleCopyInvite = async () => {
+              try {
+                await navigator.clipboard.writeText(inviteUrl);
+                setCopiedInvite(true);
+                window.setTimeout(() => setCopiedInvite(false), 2000);
+              } catch {
+                // ignore clipboard failure
+              }
+            };
+
+            const handleShareTelegram = (e: React.MouseEvent<HTMLAnchorElement>) => {
+              const tgWebApp = (
+                window as unknown as {
+                  Telegram?: { WebApp?: { openTelegramLink?: (url: string) => void } };
+                }
+              ).Telegram?.WebApp;
+              if (tgWebApp?.openTelegramLink) {
+                e.preventDefault();
+                tgWebApp.openTelegramLink(tgShareHref);
+              }
+            };
+
+            return (
+              <div className="pt-4 border-t border-zinc-100 space-y-4">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-sm font-bold text-zinc-900">
+                        <Gift className="w-4 h-4 text-[#0F766E] shrink-0" />
+                        <span>{t.inviteSectionTitle}</span>
+                      </div>
+                      <p className="text-xs text-zinc-600 leading-relaxed">{t.inviteSectionSub(rewardAmount)}</p>
+                    </div>
+                    <div className="flex items-center gap-4 shrink-0 text-xs">
+                      <div className="px-3 py-1.5 rounded-lg bg-white border border-zinc-200 text-center">
+                        <div className="text-[11px] text-zinc-500">{t.statInvited}</div>
+                        <div className="font-mono-num font-bold text-zinc-900">
+                          {referralSummary?.awardedCount ?? 0}
+                        </div>
+                      </div>
+                      <div className="px-3 py-1.5 rounded-lg bg-white border border-zinc-200 text-center">
+                        <div className="text-[11px] text-zinc-500">{t.statEarned}</div>
+                        <div className="font-mono-num font-bold text-emerald-700">
+                          {referralSummary?.totalStarsEarned ?? 0} ★
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-zinc-700">{t.inviteLinkLabel}</span>
+                      <span className="font-mono-num text-zinc-500">
+                        {t.inviteCodeTag} <strong className="text-zinc-900">{refCode}</strong>
+                      </span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        dir="ltr"
+                        value={inviteUrl}
+                        onClick={(e) => e.currentTarget.select()}
+                        className="flex-1 px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-white font-mono-num text-zinc-800"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCopyInvite}
+                        className="flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-medium border border-zinc-200 bg-white text-zinc-800 rounded-lg hover:bg-zinc-50 whitespace-nowrap shrink-0"
+                      >
+                        {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedInvite ? t.copiedInviteBtn : t.copyInviteBtn}</span>
+                      </button>
+                      <a
+                        href={tgShareHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={handleShareTelegram}
+                        className="flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium bg-[#0F766E] text-white rounded-lg hover:bg-[#0D5F59] whitespace-nowrap shrink-0"
+                      >
+                        <Share2 className="w-3.5 h-3.5" />
+                        <span>{t.shareTelegramBtn}</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Stars Wallet Ledger */}
           <div className="pt-4 border-t border-zinc-100 space-y-3">
@@ -705,13 +854,28 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-zinc-700">{t.q4Country}</label>
-                <input
-                  type="text"
-                  required
-                  value={country}
-                  onChange={(e) => setCountry(e.target.value)}
+                <select
+                  value={selectedCountryCode}
+                  onChange={(e) => setSelectedCountryCode(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7]"
-                />
+                >
+                  {WORLD_COUNTRIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {lang === 'fa' ? `${c.fa} (${c.en})` : `${c.en} (${c.fa})`}
+                    </option>
+                  ))}
+                  <option value="__other__">{t.q4SelectOther}</option>
+                </select>
+                {selectedCountryCode === '__other__' && (
+                  <input
+                    type="text"
+                    required
+                    value={customCountry}
+                    onChange={(e) => setCustomCountry(e.target.value)}
+                    placeholder={t.q4CustomPlaceholder}
+                    className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] mt-1.5"
+                  />
+                )}
               </div>
 
               <div className="space-y-1.5">
@@ -721,6 +885,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   required
                   value={city}
                   onChange={(e) => setCity(e.target.value)}
+                  placeholder={t.q5PlaceholderIntl}
                   className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7]"
                 />
               </div>
@@ -817,15 +982,33 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 )}
               </div>
 
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-zinc-700">{t.bioLabel}</label>
-                <textarea
-                  rows={4}
-                  value={bio}
-                  onChange={(e) => setBio(e.target.value)}
-                  placeholder={t.bioPlaceholder}
-                  className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7]"
-                />
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-700">{t.bioLabel}</label>
+                  <textarea
+                    rows={3}
+                    value={bio}
+                    onChange={(e) => setBio(e.target.value)}
+                    placeholder={t.bioPlaceholder}
+                    className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7]"
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium text-zinc-700">{t.referralCodeLabel}</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={referralCode}
+                    onChange={(e) => setReferralCode(e.target.value)}
+                    placeholder={t.referralCodePlaceholder}
+                    className="w-full px-3 py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num"
+                  />
+                  {referralCode.trim() && (
+                    <p className="text-[11px] text-emerald-700 font-medium">
+                      {t.referralDetected(referralCode.trim())}
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
 

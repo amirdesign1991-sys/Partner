@@ -3,6 +3,7 @@ import {
   Bookmark,
   Eye,
   Flag,
+  Globe,
   Heart,
   Lock,
   MessageSquarePlus,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../api.ts';
+import { WORLD_COUNTRIES } from '../countries.ts';
 import { AGE_BRACKET_LABELS, TRANSLATIONS, localizeProfileFields, type Lang } from '../i18n.ts';
 import {
   AGE_BRACKETS,
@@ -53,6 +55,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [selectedGender, setSelectedGender] = useState<'all' | 'female' | 'male'>('all');
   const [selectedBrackets, setSelectedBrackets] = useState<string[]>([]);
+  const [selectedCountry, setSelectedCountry] = useState('');
   const [cityQuery, setCityQuery] = useState('');
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
@@ -135,6 +138,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
         body: {
           gender: selectedGender === 'all' ? undefined : selectedGender,
           ageBrackets: selectedBrackets,
+          country: selectedCountry || undefined,
           city: cityQuery.trim(),
         },
       });
@@ -157,6 +161,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
   const handleResetPreview = () => {
     setSelectedGender('all');
     setSelectedBrackets([]);
+    setSelectedCountry('');
     setCityQuery('');
     setActionMessage(null);
     fetchPreviewProfiles();
@@ -414,6 +419,28 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-3">
             <div className="relative">
+              <Globe
+                className={`w-4 h-4 text-zinc-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
+                  lang === 'fa' ? 'right-3' : 'left-3'
+                }`}
+              />
+              <select
+                value={selectedCountry}
+                onChange={(e) => setSelectedCountry(e.target.value)}
+                aria-label={t.countryFilterLabel}
+                className={`${
+                  lang === 'fa' ? 'pr-9 pl-3' : 'pl-9 pr-3'
+                } py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-[#0F766E] w-44`}
+              >
+                <option value="">{t.allCountries}</option>
+                {WORLD_COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.en}>
+                    {lang === 'fa' ? c.fa : c.en}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="relative">
               <Search
                 className={`w-4 h-4 text-zinc-400 absolute top-1/2 -translate-y-1/2 pointer-events-none ${
                   lang === 'fa' ? 'right-3' : 'left-3'
@@ -426,7 +453,7 @@ export const DiscoveryView: React.FC<DiscoveryViewProps> = ({
                 placeholder={t.searchPlaceholder}
                 className={`${
                   lang === 'fa' ? 'pr-9 pl-3' : 'pl-9 pr-3'
-                } py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-[#0F766E] w-56`}
+                } py-2 text-sm border border-zinc-200 rounded-lg bg-[#FAF9F7] focus:outline-none focus:border-[#0F766E] w-48`}
               />
             </div>
             <div className="flex items-center gap-1 p-1 bg-zinc-100 rounded-lg">

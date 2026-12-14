@@ -2,6 +2,7 @@ import {
   CONVERSATION_REQUEST_COST_STARS,
   LIKE_PROFILE_COST_STARS,
   PROFILE_VIEW_COST_STARS,
+  REFERRAL_BONUS_STARS,
   SAVE_PROFILE_COST_STARS,
   SEARCH_COST_STARS,
   STAR_PACKAGES,
@@ -206,6 +207,15 @@ export const SCHEMA_STATEMENTS: string[] = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_support_msg_user ON support_messages(user_id, id DESC)`,
   `CREATE INDEX IF NOT EXISTS idx_support_msg_admin_unread ON support_messages(is_read_by_admin, sender_role, id DESC)`,
+  `CREATE TABLE IF NOT EXISTS referrals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    referrer_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    referred_user_id INTEGER UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    stars_awarded INTEGER NOT NULL DEFAULT 0,
+    reward_status TEXT NOT NULL DEFAULT 'awarded' CHECK (reward_status IN ('awarded', 'skipped_abuse', 'disabled')),
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_referrals_referrer ON referrals(referrer_user_id, id DESC)`,
 ];
 
 export interface DepositWalletConfig {
@@ -216,6 +226,7 @@ export interface DepositWalletConfig {
 
 export interface LivePricingConfig {
   welcomeBonus: number;
+  referralBonus: number;
   searchCost: number;
   profileViewCost: number;
   likeCost: number;
@@ -224,6 +235,7 @@ export interface LivePricingConfig {
   startChatCost: number;
   packages: { id: string; stars: number; usdCents: number; isActive: boolean }[];
   depositWallet: DepositWalletConfig;
+  botUsername: string;
 }
 
 export async function getLivePricingConfig(db: AsyncDb, includeInactive = false): Promise<LivePricingConfig> {
@@ -238,13 +250,14 @@ export async function getLivePricingConfig(db: AsyncDb, includeInactive = false)
   );
 
   const walletRows = await db.all<{ key: string; value_text: string }>(
-    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('deposit_wallet_address', 'deposit_network', 'deposit_note')`
+    `SELECT key, value_text FROM platform_runtime_config WHERE key IN ('deposit_wallet_address', 'deposit_network', 'deposit_note', 'telegram_bot_username')`
   );
   const walletMap = new Map<string, string>();
   for (const w of walletRows) walletMap.set(w.key, String(w.value_text || ''));
 
   return {
     welcomeBonus: map.get('welcome_bonus') ?? WELCOME_BONUS_STARS,
+    referralBonus: map.get('referral_bonus') ?? REFERRAL_BONUS_STARS,
     searchCost: map.get('search_cost') ?? SEARCH_COST_STARS,
     profileViewCost: map.get('profile_view_cost') ?? PROFILE_VIEW_COST_STARS,
     likeCost: map.get('like_cost') ?? LIKE_PROFILE_COST_STARS,
@@ -262,6 +275,7 @@ export async function getLivePricingConfig(db: AsyncDb, includeInactive = false)
       network: walletMap.get('deposit_network') ?? 'USDT (TRC20)',
       note: walletMap.get('deposit_note') ?? '',
     },
+    botUsername: (walletMap.get('telegram_bot_username') ?? '').replace(/^@+/, ''),
   };
 }
 
@@ -340,6 +354,7 @@ export async function ensureDatabaseSchemaAndSeed(db: AsyncDb, sessionSecretHint
 
   const defaultSettings: Record<string, number> = {
     welcome_bonus: WELCOME_BONUS_STARS,
+    referral_bonus: REFERRAL_BONUS_STARS,
     search_cost: SEARCH_COST_STARS,
     profile_view_cost: PROFILE_VIEW_COST_STARS,
     like_cost: LIKE_PROFILE_COST_STARS,

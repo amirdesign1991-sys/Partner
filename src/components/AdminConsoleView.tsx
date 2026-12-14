@@ -98,6 +98,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
   const [telegramCfg, setTelegramCfg] = useState<AdminTelegramAlertsConfig | null>(null);
   const [telegramBotTokenDraft, setTelegramBotTokenDraft] = useState('');
   const [telegramChatIdDraft, setTelegramChatIdDraft] = useState('');
+  const [telegramBotUsernameDraft, setTelegramBotUsernameDraft] = useState('');
   const [savingTelegram, setSavingTelegram] = useState(false);
   const [testingTelegram, setTestingTelegram] = useState(false);
 
@@ -172,6 +173,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
       setSupportThreads(supRes.threads);
       setTelegramCfg(tgRes);
       setTelegramChatIdDraft(tgRes.adminChatId || '');
+      setTelegramBotUsernameDraft(tgRes.botUsername || '');
       setProfiles(pRes.profiles);
       setConversations(cRes.conversations);
       setReports(rRes.reports);
@@ -358,12 +360,15 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
           body: {
             adminChatId: telegramChatIdDraft.trim(),
             botToken: telegramBotTokenDraft.trim(),
+            botUsername: telegramBotUsernameDraft.trim(),
           },
         }
       );
       setTelegramCfg(res.config);
       setTelegramChatIdDraft(res.config.adminChatId || '');
+      setTelegramBotUsernameDraft(res.config.botUsername || '');
       setTelegramBotTokenDraft('');
+      onPricingUpdated?.();
       setConsoleMessage(res.message);
     } catch (err) {
       setConsoleError(err instanceof Error ? err.message : 'Failed to save Telegram alert settings');
@@ -1068,7 +1073,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-zinc-700">
                   {t.accountingSection.telegramTokenLabel}
@@ -1115,6 +1120,20 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                       : t.accountingSection.telegramChatIdPlaceholder
                   }
                   className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num disabled:opacity-70"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-zinc-700">
+                  {t.accountingSection.telegramBotUsernameLabel}
+                </label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={telegramBotUsernameDraft}
+                  onChange={(e) => setTelegramBotUsernameDraft(e.target.value)}
+                  placeholder={t.accountingSection.telegramBotUsernamePlaceholder}
+                  className="w-full px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-[#FAF9F7] font-mono-num"
                 />
               </div>
             </div>
@@ -1229,6 +1248,7 @@ export const AdminConsoleView: React.FC<AdminConsoleViewProps> = ({
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                   {[
                     { key: 'welcomeBonus', label: t.accountingSection.costWelcome },
+                    { key: 'referralBonus', label: t.accountingSection.costReferralBonus },
                     { key: 'searchCost', label: t.accountingSection.costSearch },
                     { key: 'profileViewCost', label: t.accountingSection.costView },
                     { key: 'likeCost', label: t.accountingSection.costLike },
